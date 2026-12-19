@@ -1,0 +1,226 @@
+# 常见问题与排错
+
+按「首次启动 → 登录 → 模型 → 对话 → 知识库 → 工作流 → 前端 → 部署」顺序整理。
+
+## 一、环境与首次启动
+
+### Q1：`make compose-core` 拉 MinIO 镜像失败，报 `pull access denied for minio/minio`？
+
+Docker Hub 上的 `minio/minio` 仓库已不可用。本仓库的 `backend/deployments/docker-compose.yaml` 已将两处镜像改为社区维护的 `pgsty/minio:latest`（API 与账号完全一致）。如果你看到的是旧版本，手动把 compose 中的 `image: minio/minio:latest` 改为 `image: pgsty/minio:latest` 后重新 `up -d`。
+
+### Q2：可以用 Podman 代替 Docker Desktop 吗？
+
+可以。要点：
+
+1. macOS 上先 `podman machine init --memory 4096 && podman machine start`；
+2. 安装 `podman-compose`，或在 `backend/Makefile` 把 `docker compose` 替换为 `podman compose`；
+3. Prometheus 的 `host.docker.internal` 在 Podman 中改为 `host.containers.internal`；
+4. 镜像加速写在 `~/.config/containers/registries.conf`，不是 Docker 的 daemon.json；
+5. Linux SELinux 下挂载卷可能加 `:z`。
+
+完整步骤见 [联调、测试与上线 → Podman 适配](/guide/deploy#⑤-podman-适配)。
+
+### Q3：`docker compose` 里的容器分组怎么回事？为什么有些容器没起来？
+
+compose 文件顶部的 `name: nexus-agent` 把整个栈归到 Docker Desktop 的 `nexus-agent` 分组。服务按 profile 划分：
+
+- `core`：postgres、redis、minio、etcd、milvus、milvus-minio（运行必需，全部默认启动）；
+- `full`：另外加 ollama（:11434）、searxng（:8081）；
+- `obs`：另外加 jaeger（:16686，OTLP :4318）、prometheus（:9090）、grafana（:3004）。
+
+`make compose-core` 只启动 core 组，所以看不到 ollama/jaeger 是正常的。core 组里 postgres/redis/minio/etcd/milvus/milvus-minio 这 6 个服务都包含在 core profile 中，都会启动。
+
+### Q4：首次启动后端报错 `relation "model_configs" does not exist`？
+
+数据库还没建表。执行：
+
+```bash
+cd backend
+NX_SEED_ADMIN_PASSWORD='NexusAgent@2026!' make migrate
+```
+
+（密码至少 16 位；如果你想留空，不传环境变量时迁移会随机生成并打印一次。项目登录要求密码 12~72 字节，建议至少 12 位。）
+
+### Q5：初始管理员账号密码是什么？
+
+账号固定是 `admin`，密码是你在执行 `make migrate` 时通过 `NX_SEED_ADMIN_PASSWORD` 指定的值（本机之前已设置为 `NexusAgent@2026!`）。旧版本默认密码 `admin123` 在重新迁移时会被自动轮换；如果忘了，可以清空/重建 users 表业务数据后重新迁移（注意会丢失该表数据），或直接注册一个新用户再手动改 `role='admin'`。
+
+### Q6：启动顺序是什么？
+
+```text
+1. make compose-core（容器）
+2. make migrate（建表 + 管理员）
+3. make run（后端 :8080）
+4. make run-worker（Worker，处理文档上传）
+5. cd frontend && pnpm install && pnpm run dev（:5173）
+```
+
+后端/Worker 启动时会连 PG、Redis、Milvus（Worker 还需 MinIO），所以必须等容器就绪；未迁移则启动即报错。
+
+### Q7：本机端口被占用 / 停不掉后端？
+
+`make run` 实际是 `go run ./cmd/server`，会派生编译后的子进程，直接 `Ctrl+C` 有时没清干净。检查并终止：
+
+```bash
+lsof -iTCP:8080 -sTCP:LISTEN
+lsof -iTCP:8082 -sTCP:LISTEN
+lsof -ti:8080 | xargs kill
+lsof -ti:8082 | xargs kill
+```
+
+常见端口映射：PG 5432、Redis 6380、MinIO 9000/9001、Milvus 19530、后端 8080、A2A 8082、前端 5173、Grafana 3004、Jaeger 16686、Prometheus 9090。冲突时修改 compose 端口映射和 `backend/configs/config.yaml` 对应地址（Redis 特别注意：宿主机映射是 6380，配置里写 `127.0.0.1:6380`）。
+
+## 二、模型与对话
+
+### Q8：日志报「默认模型 "deepseek-chat" 未配置」，对话失败？
+
+数据库只预置了模型供应商（`model_providers`），**没有预置模型配置**（`model_configs`）。登录前端 →「管理后台 → 模型管理」：
+
+1. 编辑 DeepSeek 供应商，填入 API Key；
+2. 在模型配置新增一条：供应商 DeepSeek、类型 `chat`、上游模型名 `deepseek-chat`、别名 `deepseek-chat`、设为默认；
+3. 如需 RAG/记忆，再新增一条 embedding 模型：别名 `bge-m3`，维度 1024（可用 Ollama 或 SiliconFlow 等支持 embedding 的服务）。
+
+别名必须和 `configs/config.yaml` 里的 `llm.default_chat: deepseek-chat`、`llm.default_embedding: bge-m3` 一致。
+
+### Q9：不想花钱买 API Key，能用本地模型吗？
+
+可以：
+
+```bash
+cd backend
+make compose-up                         # 启动 full profile（含 ollama）
+docker exec -it nexus-agent-ollama-1 ollama pull qwen2.5:3b
+docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
+```
+
+然后在管理后台给 `ollama` 供应商添加 chat 模型（上游名 `qwen2.5:3b`）和 embedding 模型（上游名 `bge-m3`、别名 `bge-m3`）。预置的 ollama 供应商 `base_url` 为 `http://127.0.0.1:11434/v1`（因为后端跑在宿主机，Ollama 端口映射到了宿主机 11434）。若后端也跑在容器里，需要把 base_url 改为容器可达地址。本地模型生成速度较慢且工具调用能力弱于云端模型，属正常现象。
+
+### Q10：对话一直是空白 / 一次性输出 / 报「连接中断」？
+
+- 如果是自己在改代码，检查 Hertz `server.WithWriteTimeout(0)`、SSE 响应头 `X-Accel-Buffering: no`；使用 Nginx 时加 `proxy_buffering off`。
+- 前端解析必须按 `\n\n` 切帧并保留半帧；流结束时只有没收到 `done`/`error` 才提示连接中断。
+- 如果刷新后立刻弹「连接中断」，检查前端 sse.ts 的 `terminal` 标记逻辑。
+
+### Q11：模型不调用工具怎么办？工具调用结果不带？
+
+1. 确认 Agent 配置里绑定了工具（`tools` 字段）且工具状态启用；
+2. 确认该模型的 function calling 支持良好（部分小参数本地模型不稳定）；
+3. 工具 `description` 写清用途和参数说明（给模型看的！）；
+4. 确认工具不在危险/禁用状态，且 `db_query` 等工具执行不报错——工具报错会作为观察结果回传模型，它可能据此放弃。
+
+### Q12：登录后很快就提示登录过期 / 被踢回登录页？
+
+- Access Token 默认 15 分钟，Refresh Token 168 小时；前端会在 401 时用 refresh 自动续期并单飞。
+- 如果你改了 `jwt.access_ttl` 太短或客户端并发刷新没单飞，会导致 refresh 一次性轮换互相挤掉。
+- 确认两个 Token 使用 `nx.refresh` 键、请求层已调用 `refreshOnce()`。
+- 后端使用的签名密钥（`NX_JWT__SECRET`）如果变更，此前签发的所有 token 立刻失效，需要重新登录。
+
+### Q13：改了 `secret_key` 后所有模型调用提示解密失败？
+
+模型供应商的 API Key 用 `secret_key` 加密存在数据库里。更换主密钥后旧密文解不开，需要到管理后台重新填写 API Key。
+
+## 三、知识库与记忆
+
+### Q14：上传文档后一直 `pending`？
+
+没有启动 Worker。另开终端执行 `cd backend && make run-worker`。同时确认 Redis 正常（任务投递到 `stream:doc-etl`）。
+
+### Q15：文档状态 `failed` 是什么原因？
+
+看数据库 `documents.error` 字段或 Worker 终端日志。常见原因：
+
+- MinIO 连接失败或对象不存在（Worker 启动时连不上 MinIO 会退化，但 ETL 需要从 MinIO 取回原件）；
+- PDF 加密或损坏无法解析；
+- embedding 模型未配置/调用失败（Key 无效、超时、维度不一致）；
+- 文件类型不支持（支持 pdf/docx/md/txt/html）。
+
+### Q16：建知识库报「未找到可用的向量化模型配置」？
+
+缺少 `type=embedding` 的模型配置。到管理后台新增一个 embedding 模型，别名 `bge-m3`，确保向量维度与 `configs/config.yaml` 中 `milvus.dim: 1024` 一致。若你用的 embedding 模型不是 1024 维（例如 768 维），要么换模型，要么改 `milvus.dim` 并重建知识库（已有集合 schema 维度不会自动变，需删除后重建）。
+
+### Q17：检索测试台有结果，但对话里不引用文档？
+
+1. 确认 Agent 绑定了该知识库（`kb_ids`），或绑定了 `kb_search` 工具；
+2. 确认该 Agent 的模型与知识库都正常；
+3. 看 SSE 中是否有 `refs` 事件；前端有 `refs` 才会显示引用角标；
+4. 长期记忆和 RAG 失败都是降级不阻断对话的，留意后端 warn 日志。
+
+### Q18：长期记忆不生效？
+
+- 默认助手不启用长期记忆；需要在 Agent 配置里开启 `memory_long_enabled`；
+- 抽取默认每 6 条消息触发一次，也可以到「记忆」页点手动抽取；
+- 需要 embedding 模型可用，否则抽取/召回静默降级；
+- `memories` 集合初始化失败时日志会有警告，检查 Milvus 是否正常。
+
+## 四、工作流与集成
+
+### Q19：工作流保存/运行报校验错误？
+
+常见：节点 `key` 重复、`edges` 引用了不存在的节点、存在环、节点 `type` 写了不支持的值、缺少 `name` 或节点。可以先用 `POST /api/v1/workflows/validate` 在保存前校验。注意 YAML 缩进必须用空格不能 Tab。
+
+### Q20：工作流运行后停在 `waiting_approval`？
+
+这是遇到 `human` 节点后的正常行为。在运行记录里点「通过」后恢复执行；「驳回」会把状态置为 `canceled`。只有运行创建者能审批，且只有 `waiting_approval` 状态才能审批。
+
+### Q21：MCP 同步工具失败？
+
+- 本项目的 MCP 客户端只支持 **Streamable HTTP** 传输，不支持 stdio 启动子进程；本地 stdio MCP Server 需要先转成 HTTP 服务；
+- 确认 URL 从宿主机和后端都能访问，鉴权 headers 是合法 JSON；
+- `MCP_SERVER_URL` 如果写 `localhost`，当后端在容器里时 `localhost` 指向容器自己，需要改成宿主机地址。
+
+### Q22：A2A 端口 8082 没起来？
+
+检查 `configs/config.yaml` 的 `a2a.enabled: true`，以及 8082 是否被占用。名片地址是 `GET http://localhost:8082/.well-known/agent.json`，JSON-RPC 端点是 `POST http://localhost:8082/a2a`（注意路径是 `/a2a`；名片里的 `url` 字段也是它）。
+
+## 五、可观测性与性能
+
+### Q23：Jaeger 里看不到链路？
+
+1. 启动 obs profile：`docker compose -f deployments/docker-compose.yaml --profile obs up -d`；
+2. 确认 `config.yaml` 的 `observability.otel_enabled: true` 且 `otel_endpoint: http://127.0.0.1:4318`；
+3. 打开 `http://localhost:16686`，Service 选 `nexus-agent`；
+4. 如果链路耗时异常短，检查 SSE 的根 span 是否被 Handler 提前结束（应使用 `TakeRootSpan` 由写流协程结束）。
+
+### Q24：Prometheus 抓不到指标？
+
+`deployments/prometheus/prometheus.yml` 里目标为 `host.docker.internal:8080`。macOS/Windows Docker Desktop 支持该域名；Linux 需在 compose 给 prometheus 加 `extra_hosts: ["host.docker.internal:host-gateway"]`。也要确认后端 `/metrics` 可以直接 `curl` 到。
+
+### Q25：Grafana 账号是什么？
+
+`http://localhost:3004`，`admin / admin`（首次登录可能要求改密码）。数据源已通过 provisioning 配好指向 Prometheus，直接建 Dashboard 查询即可。
+
+## 六、前端与部署
+
+### Q26：前端打开 5173 但接口全部失败？
+
+先确认后端在 8080 运行：`curl http://localhost:8080/healthz`。再检查 `frontend/vite.config.ts` 的 proxy 目标。前端开发时依赖 `pnpm install`；Node 版本建议 20.19+ 或 22.12+。
+
+### Q27：生产模式 `NX_ENV=prod` 启动被拒绝？
+
+配置校验要求：
+
+- `NX_JWT__SECRET` 至少 32 字符且不能是默认值 `change-me-in-prod`；
+- `NX_SECRET_KEY` 至少 32 字符且不能是默认值 `change-me-32-bytes!!`；
+- 两者不能相同。
+
+用 `openssl rand -base64 48` 各生成一段。
+
+### Q28：前端刷新 404 / 静态部署后路由打不开？
+
+`pnpm run build` 后把 `dist/` 交给静态服务器，并配置 SPA 回退（Nginx `try_files $uri /index.html`）。API 反向代理 `/api` 到 8080，SSE 路径需要关闭缓冲。
+
+### Q29：测试跑不过 / 数据库相关测试怎么跑？
+
+`make test` 只包含不依赖外部服务的单元测试（配置校验、JWT、注册入参校验）。如果你新增了依赖 PG/Redis/Milvus 的测试，需要确保容器已启动并处于迁移后的状态，或者用接口+内存实现替换（项目里 LLM 网关、Vector Store 都有接口抽象，方便替换）。
+
+## 七、学习相关
+
+### Q30：README 里提到的 `eino`、`internal/domain` 目录找不到？
+
+仓库 README 有些描述早于代码演进（比如提到基于 eino 框架和 `internal/domain`）。实际代码结构请以 `backend/internal/` 为准：领域模型在 `internal/model/`，Agent 手撕版在 `internal/agent/naive/`，生产运行器在 `internal/agent/runtime/`，多智能体在 `internal/agent/host/`。本手册全部按真实代码编写。
+
+### Q31：学完文档就能自己写出来吗？
+
+文档的目标是让你理解每个模块「为什么这样分层、核心算法/协议是什么、对应源码在哪」。推荐方式：每章先跑通仓库代码，再按每章「动手实现」在空项目里重写核心函数（先写 naive 版，再补工程化能力），最后对照源码补齐错误处理与边界条件。不要一开始追求逐行默写。
+
+还有疑问？回到[学习路线](/guide/roadmap)按模块查对应章节，或查看[术语表](/appendix/glossary)与[接口速查](/appendix/api)。
