@@ -6,8 +6,21 @@
 
 ### 1. 编译检查
 
+一开始先安装依赖，否则编译、类型检查和前端构建都会报缺包：
+
+```bash
+# 后端 Go 依赖（首次）
+cd backend
+go mod download
+
+# 前端依赖（首次；统一用 pnpm）
+cd ../frontend
+pnpm install
+```
+
 ```bash
 cd backend
+go mod download         # 首次下载 go.mod 中的依赖
 go build ./...          # 编译所有包（不产出文件）
 go vet ./...            # 官方静态检查，能抓出常见低级错误
 make build              # 产出 bin/nexus-agent、nexus-agent-worker、nexus-agent-cli
@@ -17,8 +30,9 @@ make build              # 产出 bin/nexus-agent、nexus-agent-worker、nexus-ag
 
 ```bash
 cd frontend
-pnpm run typecheck       # tsc --noEmit，strict 模式
-pnpm run build           # 类型检查 + 打包到 dist/
+pnpm install            # 首次安装依赖（package.json 声明的 React/Vite/TypeScript 等）
+pnpm run typecheck      # tsc --noEmit，strict 模式
+pnpm run build          # 类型检查 + 打包到 dist/
 ```
 
 ### 2. 自动化测试
@@ -36,6 +50,14 @@ make test               # 等价于 go test ./... -race -timeout 120s
 | `internal/security/jwt_test.go` | 同一秒生成的两个 refresh token 不同；refresh 不能当 access 用，反之亦然 |
 | `internal/service/auth_test.go` | 注册接口拒绝过短用户名、非法邮箱、过短密码 |
 
+三个测试文件的完整源码：
+
+<<< @/examples/reference/backend/internal/config/config_test.go
+
+<<< @/examples/reference/backend/internal/security/jwt_test.go
+
+<<< @/examples/reference/backend/internal/service/auth_test.go
+
 **自己补测试的建议**：优先给「纯函数、无外部依赖」的代码写表驱动测试，例如：
 
 - `internal/rag/engine/fusion.go` 的 `Fuse`：给定两路命中，断言融合后的顺序和分数；
@@ -43,9 +65,13 @@ make test               # 等价于 go test ./... -race -timeout 120s
 - `internal/workflow/dsl.go`：构造带环的 YAML，断言 `ParseDSL` 返回错误；
 - `internal/security/encryption.go`：加密后能解密，密文互不相同。
 
-表驱动测试模板：
+表驱动测试模板（完整测试文件）：
 
 ```go
+package demo
+
+import "testing"
+
 func TestAdd(t *testing.T) {
     cases := []struct {
         name string
@@ -77,7 +103,7 @@ make lint
 
 配置的加载顺序：`config.yaml` < `config.{env}.yaml` < 环境变量（`NX_` 前缀，`.` 变 `__`）。
 
-生产模式校验（`internal/config/config.go` 的 `validate`）在启动时会强制检查：
+生产模式校验（`internal/config/config.go` 的 `validate`，以下是生产校验片段，完整 `config.go` 见[工程骨架](/guide/skeleton)）在启动时会强制检查：
 
 ```go
 if cfg.Env == "prod" || cfg.Env == "production" {
@@ -129,6 +155,7 @@ make run
 `deployments/Dockerfile` 是多阶段构建，一个镜像通过 `TARGET` 参数决定编译哪个入口：
 
 ```dockerfile
+# NexusAgent 多阶段构建（教学版单镜像：server/worker/cli 按参数切换）
 FROM golang:1.26-alpine AS builder
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -283,5 +310,40 @@ lsof -iTCP:8080 -sTCP:LISTEN                              # 查看端口占用
 4. **RAG 增强**：混合检索加入真 BM25、查询改写、多路召回、重排模型接入；
 5. **权限与多租户**：目前按 `owner_id` 隔离，可引入组织/团队、共享知识库权限；
 6. **部署**：写 `docker-compose.prod.yml` 或 Helm chart，把 API/Worker/前端容器化编排。
+
+## 本章完整可运行代码
+
+部署章节使用的完整构建文件位于 `docs/examples/deploy/`，与项目 `backend/` 中的文件对应：
+
+- `Dockerfile` → `backend/deployments/Dockerfile`
+- `Makefile` → `backend/Makefile`
+- `deployments/docker-compose.yaml` → `backend/deployments/docker-compose.yaml`
+
+在完整项目里执行（首次先装依赖；`Dockerfile` 内部也会 `COPY go.mod go.sum` 并 `go mod download`，因此 Docker 构建阶段需要能访问 Go 模块代理）：
+
+```bash
+# 后端 Go 依赖与前端 pnpm 依赖（首次）
+cd backend
+go mod download
+cd ../frontend
+pnpm install
+
+cd ../backend
+make build                     # 生成 bin/nexus-agent、bin/nexus-agent-worker、bin/nexus-agent-cli
+docker build -f deployments/Dockerfile --build-arg TARGET=server -t nexus-agent-server:latest .
+make compose-core              # 启动基础设施；后端进程另行 make run
+```
+
+### `Dockerfile`
+
+<<< @/examples/deploy/Dockerfile
+
+### `Makefile`
+
+<<< @/examples/deploy/Makefile
+
+### `deployments/docker-compose.yaml`
+
+<<< @/examples/deploy/deployments/docker-compose.yaml
 
 回到[学习路线](/guide/roadmap)可以对照各里程碑复盘；遇到不认识的词查[术语表](/appendix/glossary)。

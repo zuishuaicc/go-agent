@@ -33,51 +33,15 @@ ReAct = **Reasoning（思考）+ Acting（行动）**。它不要求模型一次
 
 ## ② 手撕版：约 40 行看懂核心
 
-先读 `internal/agent/naive/react_loop.go`，它故意没有任何工程包装，只保留循环本质：
+先读 `internal/agent/naive/react_loop.go`，它故意没有任何工程包装，只保留循环本质。完整源码：
 
-```go
-func (a *NaiveAgent) Run(ctx context.Context, msgs []llm.Message) (string, error) {
-    for step := 0; step < a.MaxIterations; step++ {
-        // 安全阀：单步超时
-        stepCtx, cancel := context.WithTimeout(ctx, a.StepTimeout)
-        resp, _, err := a.Model.Chat(stepCtx, a.Desc, a.FbDesc, &llm.ChatRequest{
-            Messages: msgs, Tools: a.Tools.Defs(), Stream: false,
-        })
-        cancel()
-        if err != nil {
-            return "", err
-        }
-
-        // 终止条件：模型没有要调用工具，说明这是最终答案
-        if len(resp.ToolCalls) == 0 {
-            return resp.Content, nil
-        }
-
-        // 把模型"想调用工具"这条消息也加入历史
-        msgs = append(msgs, llm.Message{
-            Role: llm.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls,
-        })
-
-        // 执行每个工具调用，把结果作为 role=tool 消息回填
-        for _, tc := range resp.ToolCalls {
-            out, err := a.Tools.Invoke(ctx, tc.Name, tc.ArgsJSON)
-            if err != nil {
-                out = fmt.Sprintf(`{"error": %q}`, err.Error())
-            }
-            msgs = append(msgs, llm.Message{
-                Role: llm.RoleTool, ToolCallID: tc.ID, Content: out,
-            })
-        }
-    }
-    return "", errcode.ErrMaxIteration
-}
-```
+<<< @/examples/reference/backend/internal/agent/naive/react_loop.go
 
 **建议合上文档自己默写这段循环三遍**，这就是 Agent 开发的基本功。
 
 ## ③ 事件协议：Agent 内部产出了什么
 
-生产版要把过程实时推给前端，所以不让循环直接返回字符串，而是产出一串**事件（Event）**：
+生产版要把过程实时推给前端，所以不让循环直接返回字符串，而是产出一串**事件（Event）**。核心结构只有两个字段（完整事件常量与构造函数见下方 `event.go`）：
 
 ```go
 type Event struct {
@@ -86,7 +50,11 @@ type Event struct {
 }
 ```
 
-事件类型（`internal/agent/event.go`，与 SSE 的 `event:` 名一一对应）：
+完整事件定义 `internal/agent/event.go`：
+
+<<< @/examples/reference/backend/internal/agent/event.go
+
+事件类型（与 SSE 的 `event:` 名一一对应）：
 
 | 事件 | 含义 | Data 关键字段 |
 |---|---|---|
@@ -113,62 +81,9 @@ type Event struct {
 - 统一超时安全阀；
 - 消费方中途退出时安全发送事件，避免 goroutine 泄露。
 
-核心循环结构（简化但保留逻辑）：
+完整生产版运行器 `internal/agent/runtime/runner.go`（包含流式事件、工具调用、安全阀、决策链与指标）：
 
-```go
-func (r *ReactRunner) loop(ctx context.Context, in *RunInput, toolDefs []llm.ToolDef, events chan<- agent.Event) {
-    defer close(events)
-    runCtx, cancel := context.WithTimeout(ctx, r.runTimeout)
-    defer cancel()
-
-    var finalContent string
-    for step := 0; step < in.MaxIterations; step++ {
-        stepCtx, stepCancel := context.WithTimeout(runCtx, r.stepTimeout)
-
-        // 1. 流式调模型
-        stream, _, err := r.gateway.ChatStream(stepCtx, in.Primary, in.Fallback, &llm.ChatRequest{
-            Messages: in.Messages, Tools: toolDefs, Stream: true,
-        })
-        // ... err 处理略
-
-        var content, reasoning string
-        var calls []llm.ToolCall
-        for ev := range stream {
-            if ev.Content != "" {
-                content += ev.Content
-                emit(events, agent.EvtDelta(ev.Content))        // 推给前端
-            }
-            if ev.ReasoningContent != "" {
-                reasoning += ev.ReasoningContent
-                emit(events, agent.EvtReasoning(ev.ReasoningContent))
-            }
-            if ev.ToolCalls != nil {
-                calls = ev.ToolCalls
-            }
-            // usage / finishReason 同理累计
-        }
-        stepCancel()
-
-        // 2. 没有工具调用 => 最终答案
-        if len(calls) == 0 {
-            finalContent = content
-            break
-        }
-
-        // 3. 有工具调用 => 回填 assistant 消息，执行每个工具，回填 tool 消息
-        in.Messages = append(in.Messages, llm.Message{Role: llm.RoleAssistant, Content: content, ToolCalls: calls})
-        for _, tc := range calls {
-            emit(events, agent.EvtToolCall(tc.ID, tc.Name, tc.ArgsJSON))
-            res := r.exec.Invoke(runCtx, in.ToolsJSON, tc.Name, tc.ArgsJSON)
-            emit(events, agent.EvtToolResult(tc.ID, res.Output, res.Elapsed, res.Status))
-            in.Messages = append(in.Messages, llm.Message{
-                Role: llm.RoleTool, ToolCallID: tc.ID, Content: res.Output,
-            })
-        }
-    }
-    // 4. 收尾：记录决策链、发出 usage 和 done（或超限报错）
-}
-```
+<<< @/examples/reference/backend/internal/agent/runtime/runner.go
 
 > 注意：这里 `in.Messages` 是整个对话的消息列表（system + 历史 + 本轮），工具循环追加的中间消息在本轮结束后**不会全部落库**（助手最终回复会落库），这样下一轮对话上下文不会被旧工具细节撑爆。
 
@@ -194,6 +109,10 @@ func (r *ReactRunner) loop(ctx context.Context, in *RunInput, toolDefs []llm.Too
 
 其中 `buildRunInput` 是"增强生成"的核心：`system = 人设 + 记忆 + RAG 参考资料`，任何一路失败都降级不阻塞，保证"回答永远出得来"。
 
+完整 `internal/service/chatsvc.go`（会话保障、`buildRunInput` 上下文组装、`Stream` 编排、`pump` 事件转发与落库、长期记忆异步抽取）：
+
+<<< @/examples/reference/backend/internal/service/chatsvc.go
+
 需要落库的助手消息字段很多：最终文本、`reasoning_content`、`tool_calls`、`refs` 引用、`prompt_tokens/completion_tokens`、`first_token_ms`、`latency_ms`、`trace_id`，以及决策链 `metadata.agent_trace`（刷新页面后前端还能还原思考过程时间线）。
 
 ## ⑥ Handler：Channel 转 SSE
@@ -211,35 +130,9 @@ event: done
 data: {"finish_reason":"stop"}
 ```
 
-每个事件两行 + 一个空行作为帧边界。关键代码：
+完整 `internal/api/handler_chat.go`：
 
-```go
-func (h *Handler) Chat(ctx context.Context, c *app.RequestContext) {
-    // 1. 解析请求体 {session_id?, agent_id?, content, model_config_id?}
-    // 2. 调 service 拿到事件 channel
-    events, err := h.svcs.Chat.Stream(ctx, userID(c), &service.ChatInput{ /* ... */ })
-    if err != nil {
-        Fail(c, err)
-        return
-    }
-
-    // 3. 用 io.Pipe 构造流式响应体
-    pr, pw := io.Pipe()
-    c.Response.Header.Set("Content-Type", "text/event-stream")
-    c.Response.Header.Set("Cache-Control", "no-cache")
-    c.Response.Header.Set("X-Accel-Buffering", "no")
-    c.Response.SetBodyStream(pr, -1)
-
-    // 4. 后台 goroutine 把事件写进 pipe
-    go func() {
-        defer pw.Close()
-        for ev := range events {
-            data, _ := json.Marshal(ev.Data)
-            fmt.Fprintf(pw, "event: %s\ndata: %s\n\n", ev.Type, data)
-        }
-    }()
-}
-```
+<<< @/examples/reference/backend/internal/api/handler_chat.go
 
 两个容易忽略的点：
 - Hertz 默认写超时要设为 `0`（`server.WithWriteTimeout(0)`），否则长回答/长连接会被掐断；
@@ -260,7 +153,13 @@ func (h *Handler) Chat(ctx context.Context, c *app.RequestContext) {
 
 **为什么要分 Host/Expert？** 每个专家上下文隔离、工具集更小更专注、路由一次比全塞给一个 Agent 更省 Token、更好维护。前端在对话里能看到"Host 委派给了哪个专家"。
 
-另外还有 `plan-and-execute` 规划器（`runtime/planner.go`）：让模型先输出 JSON 子任务计划，再逐步执行，失败最多 replan 一次。
+完整 `internal/agent/host/host.go`：
+
+<<< @/examples/reference/backend/internal/agent/host/host.go
+
+另外还有 `plan-and-execute` 规划器（`runtime/planner.go`）：让模型先输出 JSON 子任务计划，再逐步执行，失败最多 replan 一次。完整 `internal/agent/runtime/planner.go`：
+
+<<< @/examples/reference/backend/internal/agent/runtime/planner.go
 
 ## ⑧ 本章验收
 
@@ -278,5 +177,28 @@ func (h *Handler) Chat(ctx context.Context, c *app.RequestContext) {
 | 报 `Agent 超过最大迭代次数` | 模型反复调工具不收敛 | 提高工具描述质量、检查工具是否返回错误、适当调大 `max_iterations` |
 | 对话报模型未配置 | 没配默认 chat 模型 | 去管理后台新增 chat 模型并设默认 |
 | 思考过程不显示 | 普通模型无 `reasoning_content`；或未使用推理模型 | 正常现象；用 deepseek-reasoner 等模型可看到 |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch09-agent/`。用脚本化 LLM 模拟“模型先决定调用工具，再根据工具结果回答”的 ReAct 循环，无需 API Key（单文件教学模型，字段与 `llm.Message` / `llm.ToolCall` 对齐）。本章示例只用 Go 标准库；首次运行先下载统一模块依赖，再执行：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行；依赖已声明在 docs/examples/go/go.mod
+go run ./ch09-agent
+```
+
+预期输出：
+
+```text
+[step 1] assistant content="" tool_calls=1
+[step 1] tool=add args={"a":123,"b":456} result=579
+[step 2] assistant content="计算完成：123 + 456 = 579。" tool_calls=0
+final answer: 计算完成：123 + 456 = 579。 err=<nil>
+```
+
+完整 `main.go`：
+
+<<< @/examples/go/ch09-agent/main.go
 
 下一章给 Agent 装上"外挂资料库"：[RAG 知识库](/guide/rag)。

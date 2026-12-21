@@ -27,43 +27,17 @@
 
 ## ② 内部统一类型
 
-不同厂商字段稍有差异，项目在 `internal/llm/types.go` 定义统一结构，业务层只认这些类型：
+不同厂商字段稍有差异，项目在 `internal/llm/types.go` 定义统一结构，业务层只认这些类型。完整源码：
 
-```go
-type Message struct {
-    Role             string     `json:"role"`
-    Content          string     `json:"content"`
-    ReasoningContent string     `json:"reasoning_content,omitempty"` // 推理模型思考过程
-    ToolCalls        []ToolCall `json:"tool_calls,omitempty"`        // 模型想调用工具
-    ToolCallID       string     `json:"tool_call_id,omitempty"`      // role=tool 时对应哪次调用
-}
+<<< @/examples/reference/backend/internal/llm/types.go
 
-type ToolCall struct {
-    ID       string `json:"id"`
-    Name     string `json:"name"`
-    ArgsJSON string `json:"args"`
-}
-
-type StreamEvent struct {
-    Content          string     // 增量文本
-    ReasoningContent string     // 增量思考
-    ToolCalls        []ToolCall // 聚合完成的工具调用（流结束时给一次）
-    FinishReason     string
-    Usage            *Usage
-    Model            string
-}
-```
+`StreamEvent` 把文本增量、推理增量、聚合后的工具调用、结束原因和 Token 用量统一成同一套事件。
 
 ## ③ Provider 接口与实现
 
-```go
-type Provider interface {
-    Chat(ctx context.Context, desc *ModelDescriptor, req *ChatRequest) (*ChatResponse, error)
-    ChatStream(ctx context.Context, desc *ModelDescriptor, req *ChatRequest) (<-chan StreamEvent, error)
-    Embed(ctx context.Context, desc *ModelDescriptor, texts []string) ([][]float32, error)
-    Rerank(ctx context.Context, desc *ModelDescriptor, query string, docs []string, topN int) ([]RerankResult, error)
-}
-```
+完整 `internal/llm/provider.go`：
+
+<<< @/examples/reference/backend/internal/llm/provider.go
 
 `NewProvider(code)` 按供应商代码返回 `openaiCompatibleProvider`（DeepSeek、通义、智谱、Kimi、豆包、Ollama 都走这一套，只是 `baseURL` 和 `apiKey` 不同）。**新增一家 OpenAI 兼容的厂商，通常只要在数据库里加一条供应商记录，不用改代码。**
 
@@ -77,59 +51,17 @@ data: {"choices":[{"delta":{"content":"好"}}]}
 data: [DONE]
 ```
 
-`internal/llm/openai_compatible.go` 的 `consumeStream` 读取每一行，解析 `data:`，把增量通过 channel 发给调用方。**关键坑**：`tool_calls` 的参数是分片到达的，必须按 `index` 聚合拼起来，最后再统一发一次。核心逻辑简化如下：
+`internal/llm/openai_compatible.go` 的 `consumeStream` 读取每一行，解析 `data:`，把增量通过 channel 发给调用方。**关键坑**：`tool_calls` 的参数是分片到达的，必须按 `index` 聚合拼起来，最后再统一发一次。完整 `internal/llm/openai_compatible.go`（包含请求构造、重试配合、错误响应读取与完整流式聚合）：
 
-```go
-func (p *openaiCompatibleProvider) consumeStream(ctx context.Context, body io.ReadCloser, events chan<- StreamEvent) {
-    defer close(events)
-    defer body.Close()
-
-    type callAgg struct{ id, name, args strings.Builder }
-    aggs := map[int]*callAgg{}   // index -> 聚合中的工具调用
-
-    emit := func(ev StreamEvent) {
-        select {
-        case events <- ev:
-        case <-ctx.Done():       // 上游取消时退出，避免 goroutine 泄露
-        }
-    }
-
-    scanner := bufio.NewScanner(body)
-    for scanner.Scan() {
-        line := scanner.Text()
-        if !strings.HasPrefix(line, "data:") {
-            continue
-        }
-        data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-        if data == "[DONE]" {
-            break
-        }
-        // 解析 frame（结构见源码；此处省略结构体定义）
-        // 1) delta.content -> emit(StreamEvent{Content: ...})
-        // 2) delta.reasoning_content -> emit(StreamEvent{ReasoningContent: ...})
-        // 3) delta.tool_calls -> 按 index 追加 id / name / arguments 片段
-        // 4) finish_reason / usage 记录到局部变量
-    }
-    // 流结束后统一发出聚合后的 tool_calls 和 usage
-    emit(StreamEvent{ToolCalls: calls, FinishReason: finish, Usage: usage, Model: model})
-}
-```
+<<< @/examples/reference/backend/internal/llm/openai_compatible.go
 
 **为什么要 Channel？** HTTP 响应一行行读是"生产者"，Agent 主循环是"消费者"，两者速度不同。用带缓冲的 channel 解耦：上游产出一段就塞进 channel，消费者 `for ev := range stream` 逐个处理。
 
 ## ⑤ 网关：熔断 / 限流 / 重试 / 失败转移
 
-直接调 Provider 很脆弱：上游限流、网络抖动、某个供应商挂了都会让对话失败。`internal/llm/gateway.go` 统一包了一层保护：
+直接调 Provider 很脆弱：上游限流、网络抖动、某个供应商挂了都会让对话失败。`internal/llm/gateway.go` 统一包了一层保护，完整源码：
 
-```go
-type Gateway struct {
-    providers  map[string]Provider
-    breakers   map[string]*CircuitBreaker // 熔断：某供应商错误率过高就暂时跳过它
-    semaphores map[string]*Semaphore      // 并发上限：每供应商最多 16 个并发请求
-    retryCfg   RetryConfig                // 重试：指数退避，3 次
-    cfg        *config.LLM
-}
-```
+<<< @/examples/reference/backend/internal/llm/gateway.go
 
 调用流程：
 
@@ -173,7 +105,7 @@ model_configs（具体模型：归属供应商 + 模型名 + 别名 + 类型）
    └── bge-m3         (type=embedding)
 ```
 
-`ModelDescriptor` 是给网关用的"已解密"描述：
+`ModelDescriptor` 是给网关用的"已解密"描述（完整定义见上文 `types.go`）：
 
 ```go
 type ModelDescriptor struct {
@@ -224,19 +156,53 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 ```text
 event: meta
-data: {"session_id":"..."}
+data: {"session_id":"sess_demo_001"}
 
 event: delta
 data: {"content":"Go"}
 
 event: delta
 data: {"content":" 是"}
-...
+
 event: usage
-data: {"prompt_tokens":...,"completion_tokens":...,"model":"deepseek-chat"}
+data: {"prompt_tokens":18,"completion_tokens":12,"model":"deepseek-chat"}
 
 event: done
 data: {"finish_reason":"stop"}
 ```
+
+> 实际一次回答会连续收到多条 `delta` 帧；上面只展示开头两帧和最终帧，`session_id` 与 token 数值以真实返回为准。
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch07-llm/`。不配置环境变量时，程序会自动启动本地 mock SSE 服务，离线也能运行。本章示例只用 Go 标准库（`net/http` / `encoding/json`）；统一模块首次运行先下载已有依赖：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+go run ./ch07-llm
+```
+
+预期输出：
+
+```text
+[mock] 使用本地模拟 LLM；设置 LLM_BASE_URL/LLM_API_KEY 可调用真实模型
+[reasoning] 先组织一下回答。
+assistant> 你好，这是流式响应。
+[usage] prompt_tokens=12 completion_tokens=8 finish_reason=stop model=deepseek-chat
+```
+
+调用真实 OpenAI 兼容服务：
+
+```bash
+LLM_BASE_URL=https://api.deepseek.com/v1 \
+LLM_API_KEY=sk-你的key \
+LLM_MODEL=deepseek-chat \
+go run ./ch07-llm
+```
+
+完整 `main.go`（请求构造、SSE `data:` 帧解析、`reasoning_content`/`content` 增量、按 index 聚合 `tool_calls`、usage/finish_reason 终帧、`[DONE]` 处理、context 超时）：
+
+<<< @/examples/go/ch07-llm/main.go
 
 这些事件是怎么产生的，下一章造好工具后再讲完整的 Agent 循环。先看：[工具系统](/guide/tools)。

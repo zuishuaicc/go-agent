@@ -48,11 +48,12 @@ NX_SEED_ADMIN_PASSWORD='NexusAgent@2026!' make migrate
 ### Q6：启动顺序是什么？
 
 ```text
+0. cd backend && go mod download；cd frontend && pnpm install
 1. make compose-core（容器）
 2. make migrate（建表 + 管理员）
 3. make run（后端 :8080）
 4. make run-worker（Worker，处理文档上传）
-5. cd frontend && pnpm install && pnpm run dev（:5173）
+5. cd frontend && pnpm run dev（:5173）
 ```
 
 后端/Worker 启动时会连 PG、Redis、Milvus（Worker 还需 MinIO），所以必须等容器就绪；未迁移则启动即报错。
@@ -222,5 +223,70 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 ### Q31：学完文档就能自己写出来吗？
 
 文档的目标是让你理解每个模块「为什么这样分层、核心算法/协议是什么、对应源码在哪」。推荐方式：每章先跑通仓库代码，再按每章「动手实现」在空项目里重写核心函数（先写 naive 版，再补工程化能力），最后对照源码补齐错误处理与边界条件。不要一开始追求逐行默写。
+
+## 八、依赖安装与 IDE 报错
+
+### Q32：IDE 报 `could not import ... (no required module provides package ...)` / `BrokenImport`？
+
+这是当前模块的 `go.mod` 没有声明该第三方依赖。进入 `go.mod` 所在目录（`backend/` 或 `docs/examples/go/`）：
+
+```bash
+go get <报错的包路径>    # 只补一个第三方包
+# 或
+go mod tidy              # 根据源码自动补齐全部第三方依赖
+
+# 访问 proxy.golang.org 超时
+GOPROXY=https://goproxy.cn,direct go mod tidy
+```
+
+例如 `internal/api/router.go` 用到 Prometheus，可以这样补：
+
+```bash
+cd backend
+go get github.com/prometheus/client_golang/prometheus
+go get github.com/prometheus/common/expfmt
+```
+
+`go get` 只解决第三方模块；如果报的是项目自己的包（如 `github.com/zuishuaicc/go-agent/internal/security`）找不到，说明 `backend/internal/security/` 源码目录没复制完整，需要先把本地源码补齐。详细依赖清单和每章对应关系见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。
+
+### Q33：IDE 报 `No packages found for open file .../router.go. (go list)`？
+
+意思是 gopls 运行 `go list` 加载该包失败，并不一定是 `router.go` 语法错误。常见原因：
+
+1. 依赖没下载完整或 `go.mod` 需要整理：在模块目录运行 `go mod tidy`；
+2. 缺少项目内部包目录（如 `internal/security`、`internal/service`）导致当前包无法加载：从完整 `backend/` 补齐，或直接运行 `docs/examples/go` 的完整示例；
+3. 打开的是文档的 `reference/` 源码副本或零散复制出来的半成品目录：它们不是可独立编译的模块。
+
+在模块目录执行下面两条命令可以定位真正错误：
+
+```bash
+cd backend
+go mod tidy
+go build ./...
+```
+
+处理完成后重启 Go Language Server 或重开 IDE 窗口。
+
+### Q34：报 `undefined: logError`（或其他小写开头函数）？
+
+这类小写函数不是标准库或外部包，不能 `import`。例如 `logError` 是 `internal/api/logging.go` 中定义的同包私有函数，`response.go` 调用它需要：
+
+1. `logging.go` 和 `response.go` 在同一目录且同为 `package api`；
+2. 执行 `go build ./...` 或 `go run ./cmd/server` 按整个包/项目编译，不要只运行单个 `response.go`；
+3. 若分属不同 package，小写函数无法跨包访问，需要放到同包或改为导出函数。
+
+### Q35：前端或文档站 `pnpm install` 报错？
+
+先确认 Node.js 20.19+ 或 22.12+ 且已安装 pnpm ≥ 9：`node -v && pnpm -v`。在对应目录安装：
+
+```bash
+cd frontend && pnpm install
+# 或
+cd docs/examples/frontend && pnpm install
+# 文档站
+cd docs && pnpm install
+```
+
+本项目统一使用 pnpm，不要用 `npm install`，否则可能生成冲突的 `package-lock.json`。
 
 还有疑问？回到[学习路线](/guide/roadmap)按模块查对应章节，或查看[术语表](/appendix/glossary)与[接口速查](/appendix/api)。

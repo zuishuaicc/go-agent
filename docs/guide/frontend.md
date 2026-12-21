@@ -6,11 +6,17 @@
 
 ## ① 启动与目录
 
+本章以下操作需要 Node.js 20.19+ 或 22.12+、pnpm ≥ 9。首次先进入 `frontend/` 安装依赖（本项目统一使用 pnpm，不使用 npm）：
+
 ```bash
 cd frontend
+node -v
+pnpm -v
 pnpm install
 pnpm run dev      # http://localhost:5173
 ```
+
+> 依赖声明在 `frontend/package.json`，版本锁定在 `pnpm-lock.yaml`（示例在 `docs/examples/frontend/pnpm-lock.yaml`）。仓库已有完整锁文件时也可以用 `pnpm install --frozen-lockfile` 按锁文件安装。
 
 `vite.config.ts` 配置了代理：`/api` 和 `/healthz` → `http://localhost:8080`，所以开发时浏览器只和 5173 通信，无跨域问题。
 
@@ -38,24 +44,9 @@ frontend/src/
     └── admin/              # ModelsAdminPage / IntegrationsPage
 ```
 
-路由与守卫（`router.tsx`）：
+路由与守卫（`router.tsx`）：`RequireAuth` 在会话恢复完成前渲染启动屏（防止刷新时闪跳登录页），未登录跳 `/login`；`RequireAdmin` 校验 `user.role === 'admin'`，否则跳 `/chat`。所有业务页包在 `AppLayout` 里，子路由再嵌到 `RequireAuth` 下，`/admin/*` 额外套 `RequireAdmin`。完整 `frontend/src/router.tsx`：
 
-```tsx
-function RequireAuth({ children }: { children: ReactNode }) {
-  const { user, bootstrapped } = useAuth();
-  if (!bootstrapped) return <BootScreen />;                 // 防止刷新时闪跳登录页
-  if (!user) return <Navigate to="/login" replace />;
-  return <>{children}</>;
-}
-
-function RequireAdmin({ children }: { children: ReactNode }) {
-  const user = useAuth((s) => s.user);
-  if (user?.role !== 'admin') return <Navigate to="/chat" replace />;
-  return <>{children}</>;
-}
-```
-
-所有业务页都包在 `AppLayout` 里，子路由再嵌到 `RequireAuth` 下；`/admin/*` 额外套 `RequireAdmin`。
+<<< @/examples/reference/frontend/src/router.tsx
 
 ## ② Token 存储策略
 
@@ -74,7 +65,9 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   → 填 user → bootstrapped=true → 路由放行
 ```
 
-注意 `bootstrap` 做了**模块级单飞**：React 18 StrictMode 开发模式下 effect 会执行两次，如果两次都去 refresh，因为后端 refresh token 一次性轮换，必然一个成功一个失败，失败方清掉 localStorage 会把刚换到的新 token 也删掉。用一个共享 `bootstrapPromise` 并复用请求层的 `refreshOnce()` 根治。
+注意 `bootstrap` 做了**模块级单飞**：React 18 StrictMode 开发模式下 effect 会执行两次，如果两次都去 refresh，因为后端 refresh token 一次性轮换，必然一个成功一个失败，失败方清掉 localStorage 会把刚换到的新 token 也删掉。用一个共享 `bootstrapPromise` 并复用请求层的 `refreshOnce()` 根治。完整 `frontend/src/stores/auth.ts`：
+
+<<< @/examples/reference/frontend/src/stores/auth.ts
 
 ## ③ HTTP 请求层与 401 自动刷新
 
@@ -85,50 +78,11 @@ function RequireAdmin({ children }: { children: ReactNode }) {
 3. **401 自动刷新并重放**：收到 401 → 刷新令牌 → 用新令牌重试原请求（仅一次）；
 4. **刷新单飞**：多个请求同时 401 时只发一次 `/auth/refresh`，其余共用同一个 Promise，防止 refresh token 互相挤掉。
 
-核心代码：
+完整 `frontend/src/lib/request.ts`（统一包络、Bearer 注入、401 单飞刷新、重放与过期清理）：
 
-```ts
-let refreshing: Promise<string | null> | null = null;
+<<< @/examples/reference/frontend/src/lib/request.ts
 
-async function doRefresh(): Promise<string | null> {
-  const refreshToken = localStorage.getItem('nx.refresh');
-  if (!refreshToken) return null;
-  try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-    const env = await res.json();
-    if (res.status !== 200 || env.code !== 0 || !env.data) return null;
-    localStorage.setItem('nx.refresh', env.data.refresh_token);
-    onTokenRefreshed(env.data.access_token); // 同步更新内存 access token
-    return env.data.access_token;
-  } catch {
-    return null;
-  }
-}
-
-export function refreshOnce(): Promise<string | null> {
-  refreshing ??= doRefresh().finally(() => { refreshing = null; });
-  return refreshing;
-}
-```
-
-请求函数里的 401 分支：
-
-```ts
-if (res.status === 401 && retry401) {
-  const newToken = await refreshOnce();
-  if (newToken) {
-    return request<T>(path, { ...options, retry401: false }); // 重放一次，关闭重试防死循环
-  }
-  onAuthExpired();                                            // 清登录态 → 路由跳 /login
-  throw new ApiError(20101, '登录已过期', 401);
-}
-```
-
-`request.ts` 和 `auth.ts` 之间通过 `bindAuthHooks(getAccess, onExpired, onRefreshed)` 注入回调，避免两个模块循环 import。
+`request.ts` 和 `auth.ts` 之间通过 `bindAuthHooks(getAccess, onExpired, onRefreshed)` 注入回调，避免两个模块循环 import。401 时先 `refreshOnce()` 再重放一次（`retry401: false` 防死循环），刷新失败才清登录态并跳登录页。
 
 快捷方法：`http.get/post/put/delete/upload`；上传用 `FormData` 时不要手动设 `Content-Type`，让浏览器自动生成 boundary。
 
@@ -150,41 +104,9 @@ data: {"finish_reason":"stop"}
 
 ```
 
-每个帧以**空行** `\n\n` 结束。核心解析逻辑：
+每个帧以**空行** `\n\n` 结束。完整 `frontend/src/lib/sse.ts`（按空行切帧、保留半帧、AbortController、done/error 终态判断）：
 
-```ts
-const reader = res.body!.getReader();
-const decoder = new TextDecoder();
-let buf = '';
-let terminal = false; // 是否收到过 done/error
-
-for (;;) {
-  const { done: eof, value } = await reader.read();
-  if (eof) break;
-  buf += decoder.decode(value, { stream: true });
-
-  // 按空行切帧；最后一段可能是半帧（TCP 分包），留到下一轮再拼
-  const frames = buf.split('\n\n');
-  buf = frames.pop() ?? '';
-
-  for (const frame of frames) {
-    const event = frame.match(/^event: (.+)$/m)?.[1] ?? '';
-    const raw = frame.match(/^data: (.+)$/m)?.[1] ?? '{}';
-    if (!event) continue;
-    if (event === 'done' || event === 'error') terminal = true;
-    try {
-      onEvent({ event, data: JSON.parse(raw) });
-    } catch {
-      // 单帧 JSON 损坏不影响整条流
-    }
-  }
-}
-
-// 流结束但既没有 done 也没有 error，才算连接异常中断
-if (!terminal) {
-  onEvent({ event: 'error', data: { code: -1, message: '连接中断，回答可能不完整，请重发' } });
-}
-```
+<<< @/examples/reference/frontend/src/lib/sse.ts
 
 还有两个细节：
 
@@ -212,6 +134,10 @@ if (!terminal) {
 
 流结束后从服务端重新拉会话列表，确保标题、消息数等与后端一致（**服务端是唯一事实源**）。刷新页面后，历史消息里持久化的 `metadata.agent_trace` 会被还原成 `TraceTimeline` 决策链时间线，所以刷新不会丢失思考过程。
 
+完整 `frontend/src/stores/chat.ts`：
+
+<<< @/examples/reference/frontend/src/stores/chat.ts
+
 其他页面职责：
 
 - **Agents**：新建/编辑 Agent（系统提示词、模型、绑定工具、绑定知识库、记忆窗口/长期记忆开关、类型 host/plan-and-execute/react）；
@@ -232,5 +158,56 @@ if (!terminal) {
 | 上传失败或后端收不到文件 | 手动设了 `Content-Type: application/json` | 用 `http.upload` 传 FormData |
 | 后端改了字段前端报 undefined | TS 类型/字段名未同步 | 对照 Go struct 的 json tag 修改 |
 | 前端请求 404 | Vite 代理未生效或后端没启动 | 检查 `vite.config.ts` proxy 与 `lsof -i:8080` |
+
+## 本章完整可运行代码
+
+完整可运行的最小前端位于 `docs/examples/frontend/`，把本章最关键的三件事全部串起来（这是教学最小版；完整页面与状态管理见真实 `frontend/` 源码）：
+
+- HTTP 请求层 + 401 自动刷新单飞（`src/lib/api.ts`）
+- POST + SSE 流式解析（`src/lib/sse.ts`）
+- React 登录与流式对话页面（`src/App.tsx`）
+
+运行：
+
+```bash
+cd docs/examples/frontend
+pnpm install
+pnpm run build   # tsc --noEmit && vite build
+pnpm run dev     # http://localhost:5173
+```
+
+页面会把 `/api` 代理到 `http://127.0.0.1:8080`，因此登录/对话需要后端在 8080 端口运行（可用前面章节的完整项目后端）。
+
+### `package.json`
+
+<<< @/examples/frontend/package.json
+
+### `vite.config.ts`
+
+<<< @/examples/frontend/vite.config.ts
+
+### `tsconfig.json`
+
+<<< @/examples/frontend/tsconfig.json
+
+### `index.html`
+
+<<< @/examples/frontend/index.html
+
+### `src/main.tsx`
+
+<<< @/examples/frontend/src/main.tsx
+
+### `src/lib/api.ts`
+
+<<< @/examples/frontend/src/lib/api.ts
+
+### `src/lib/sse.ts`
+
+<<< @/examples/frontend/src/lib/sse.ts
+
+### `src/App.tsx`
+
+<<< @/examples/frontend/src/App.tsx
 
 下一章把所有东西打包上线：[联调、测试与上线](/guide/deploy)。

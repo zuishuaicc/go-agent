@@ -1,0 +1,30 @@
+name: daily-report
+desc: 收集日报 -> 条件判断 -> 人工审批 -> 发布
+input: [topic, author, count]
+out: publish
+nodes:
+  - key: collect
+    type: tool
+    tool_code: collect
+    args:
+      topic: "{{topic}}"
+  - key: check
+    type: condition
+    expr: count > 0
+    then: approve
+    else: skip
+  - key: approve
+    type: human
+    prompt: "请审批日报：{{collect}}"
+  - key: publish
+    type: tool
+    tool_code: publish
+    args:
+      records: "{{collect}}"
+      approved: "{{approved}}"
+  - key: skip
+    type: tool
+    tool_code: skip
+edges:
+  - {from: collect, to: check}
+  - {from: approve, to: publish}

@@ -4,30 +4,9 @@
 
 ## ① 短期记忆：滑动窗口 + Token 预算
 
-用户发来第 50 条消息时，不能把之前 49 条全塞给模型（太贵、还可能超上下文）。`internal/memory/short_term/short_term.go`：
+用户发来第 50 条消息时，不能把之前 49 条全塞给模型（太贵、还可能超上下文）。`internal/memory/short_term/short_term.go` 完整源码：
 
-```go
-type ShortTermConfig struct {
-    Window      int // 保留最近 N 条消息（Agent.memory_window，默认 20）
-    TokenBudget int // 上下文 token 预算（默认 8192）
-}
-
-func (s *ShortTerm) Apply(msgs []llm.Message) []llm.Message {
-    // ① 滑动窗口：只留最近 Window 条
-    if len(msgs) > s.cfg.Window {
-        msgs = msgs[len(msgs)-s.cfg.Window:]
-    }
-    out := []llm.Message{}
-    if s.summary != "" {   // ② 若有历史摘要，作为 system 前缀
-        out = append(out, llm.Message{Role: llm.RoleSystem, Content: "【历史对话摘要】" + s.summary})
-    }
-    out = append(out, msgs...)
-
-    // ③ 超预算时压缩最旧的工具消息（它们通常最长且可重新获取）
-    // 顺序：先丢窗口外 → 截断旧 tool 消息为 200 字并标记 …[compressed]
-    return out
-}
-```
+<<< @/examples/reference/backend/internal/memory/short_term/short_term.go
 
 裁剪优先级的原则：**宁可压缩工具观察结果，也不丢用户说过的话和最终回答**。
 
@@ -51,54 +30,9 @@ func (s *ShortTerm) Apply(msgs []llm.Message) []llm.Message {
   → 拼成 "【关于用户的长期记忆】\n- ..." 注入 system prompt
 ```
 
-抽取提示词（源码常量，可整段复制）：
+完整 `internal/memory/long_term/long_term.go`（包含抽取提示词、操作判定提示词、`ExtractAndStore` 与 `Recall` 的完整实现）：
 
-```go
-const extractPrompt = `从对话中提取关于用户的长期有用事实（偏好、背景、约束、进行中的事项）。
-规则：1. 每条事实一句独立陈述；2. 只输出 JSON 数组，无其他文字；3. 无可提取内容输出 []。
-示例：["用户偏好使用 Go 语言","用户正在准备系统设计面试"]`
-```
-
-操作判定提示词：
-
-```go
-const opsPrompt = `基于新记忆与已有记忆列表，判定每条新记忆的操作：
-ADD(新增)、UPDATE(id,更新为)、DELETE(id,过时删除)、NOOP(重复忽略)。
-只输出 JSON 数组：[{"op":"ADD","content":"..."},{"op":"UPDATE","id":1,"content":"..."},{"op":"DELETE","id":2}]`
-```
-
-### 关键实现：ExtractAndStore（简化）
-
-```go
-func (m *Manager) ExtractAndStore(ctx context.Context, userID int64, agentID *int64, msgs []llm.Message) error {
-    // 1. 把最近消息拼成文本，让低成本模型抽取事实 JSON 数组
-    resp, _, err := m.gateway.Chat(ctx, m.extractMdl(), nil, &llm.ChatRequest{...})
-    // 解析出 facts []string；解析失败或为空则静默返回
-
-    // 2. 事实批量向量化
-    factVecs, err := m.gateway.Embed(ctx, m.embedMdl(), facts)
-
-    // 3. 用第一条事实向量搜索相似记忆，从 PG 取对应用户的 active 记忆作为候选
-    existing, _ := m.store.Search(ctx, m.collection, factVecs[0], 10)
-
-    // 4. 让 LLM 输出操作数组 ADD/UPDATE/DELETE/NOOP
-    // 5. 逐个执行：写入/更新 PG + Upsert 向量；DELETE/NOOP 相应处理
-    return nil
-}
-```
-
-### 召回：Recall
-
-```go
-func (m *Manager) Recall(ctx context.Context, userID int64, agentID *int64, query string) ([]model.Memory, error) {
-    vec, err := m.gateway.Embed(ctx, m.embedMdl(), []string{query})
-    if err != nil { return nil, err }
-    hits, err := m.store.Search(ctx, m.collection, vec[0], m.cfg.RecallTopK)
-    // 按 userID / agentID 过滤，只返回当前用户有权访问的 active 记忆
-    // 同时 HitCount++、LastHitAt 更新，便于前端展示命中次数
-    return out, nil
-}
-```
+<<< @/examples/reference/backend/internal/memory/long_term/long_term.go
 
 注意：向量库本身不带用户隔离查询条件时，必须回 PG 用 `ListActive(userID, agentID)` 做权限过滤，避免把 A 用户的记忆召回给 B 用户。这是**多租户安全的关键点**。
 
@@ -114,7 +48,11 @@ Agent 配置表里有三个相关开关：`memory_enabled`（是否用短期历�
 
 ## ④ MemoryService 与接口
 
-`internal/service/memorysvc.go` 提供：
+完整 `internal/service/memorysvc.go`：
+
+<<< @/examples/reference/backend/internal/service/memorysvc.go
+
+对应接口：
 
 | 接口 | 作用 |
 |---|---|
@@ -138,5 +76,28 @@ Agent 配置表里有三个相关开关：`memory_enabled`（是否用短期历�
 | 记忆重复堆积 | LLM 判定操作不稳定 | 调整 `SimilarityThreshold`（默认 0.88）或提示词 |
 | 召回错误用户的记忆 | 只在向量库过滤没回 PG 校验 | 必须按 `userID` 在 PG 过滤后再返回 |
 | 启动日志警告 ensure memory collection failed | Milvus 没起或维度不对 | 确认 milvus 容器健康、embedding 维度与 `milvus.dim` 一致 |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch11-memory/`，实现短期窗口 + 自动摘要、长期事实抽取与按用户召回。为了让示例离线可运行，长期抽取用关键词规则 + 内存切片模拟真实 `internal/memory/long_term` 的 LLM 抽取与 Milvus 向量召回（接口语义一致：按 userID 隔离、类别 + 内容去重、按查询相关度召回）。示例只用标准库；真实后端另需 Milvus SDK、Redis 与 GORM：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+go run ./ch11-memory
+```
+
+关键输出：
+
+```text
+long-term saved: [profile] 用户的名字是小明
+long-term saved: [preference] 用户喜欢用 Go 写后端
+--- long-term recall: query='Go' ---
+[preference] 用户喜欢用 Go 写后端
+```
+
+完整 `main.go`：
+
+<<< @/examples/go/ch11-memory/main.go
 
 下一章把多个步骤编排成自动流程：[工作流引擎](/guide/workflow)。

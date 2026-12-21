@@ -41,29 +41,9 @@
 
 ## ③ 上传与投递任务
 
-`internal/service/kbsvc.go` 关键代码（简化）：
+完整 `internal/service/kbsvc.go`（上传校验、MinIO 对象键、落库、投递 Redis Stream，以及知识库 CRUD 与检索测试）：
 
-```go
-func (s *KBService) UploadDoc(ctx context.Context, userID, kbID int64, filename string, data []byte) (*model.Document, error) {
-    // 1. 校验
-    if len(data) > MaxDocSize { return nil, errcode.ErrFileTooLarge }   // 20MB
-    if !allowedDocTypes[extOf(filename)] { return nil, errcode.ErrFileType }
-    kb, err := s.GetKB(ctx, userID, kbID)
-
-    // 2. 先落库拿自增 ID（对象存储 key 需要 doc.ID）
-    doc := &model.Document{KBID: kb.ID, Filename: filename, FileType: extOf(filename)[1:],
-        FileSize: int64(len(data)), Status: model.DocStatusPending}
-    s.svcs.Deps.Repos.KB.CreateDoc(ctx, doc)
-
-    // 3. 上传原件到 MinIO，bucket 默认 nexus-docs
-    objectKey := infra.ObjectKey(kb.ID, doc.ID, filename)
-    s.minio.PutObject(ctx, s.bucket, objectKey, bytes.NewReader(data), int64(len(data)), ...)
-
-    // 4. 投递异步任务（Redis Stream: stream:doc-etl）
-    s.svcs.Deps.Streams.PublishDocETL(ctx, doc.ID)
-    return doc, nil
-}
-```
+<<< @/examples/reference/backend/internal/service/kbsvc.go
 
 为什么传输文件后是异步解析？PDF 解析和向量化可能几十秒，同步等会让 HTTP 请求超时；异步后接口立刻返回 `pending`，前端轮询文档状态即可。**记得另开终端跑 `make run-worker`**，否则文档永远停在 `pending`。
 
@@ -77,56 +57,33 @@ func (s *KBService) UploadDoc(ctx context.Context, userID, kbID int64, filename 
   - md/txt/html 去标签按约 1024 字符分「页」模拟页码
 - **Splitter**（`internal/rag/splitter/splitter.go`）：先按 Markdown 标题 (`#`) 分段，再递归按分隔符优先级 `\n\n → \n → 。 → . → 空格 → 硬切` 切到 `chunk_size`（默认 512 字符），块之间保留 `chunk_overlap`（默认 64 字符）重叠，避免一句话被从中间切断导致语义丢失。
 
-```go
-// 分割核心：缓冲拼接，超长就收块并回填 overlap 尾巴
-if len([]rune(buf.String()+p)) > s.ChunkSize && buf.Len() > 0 {
-    chunks = append(chunks, Chunk{Content: strings.TrimSpace(buf.String()), Page: page})
-    tail := []rune(buf.String())
-    if len(tail) > s.ChunkOverlap {
-        tail = tail[len(tail)-s.ChunkOverlap:]
-    }
-    buf.Reset()
-    buf.WriteString(string(tail))
-}
-buf.WriteString(p)
-```
+完整 `internal/rag/loader/loader.go`：
+
+<<< @/examples/reference/backend/internal/rag/loader/loader.go
+
+完整 `internal/rag/splitter/splitter.go`（按标题分段、按分隔符优先级递归切块、块间保留 overlap）：
+
+<<< @/examples/reference/backend/internal/rag/splitter/splitter.go
 
 ## ⑤ 向量库写入与检索
 
-`vector.Store` 是对向量库的抽象接口（`internal/vector/store.go`），Milvus 实现是 `milvus_store.go`：
+`vector.Store` 是对向量库的抽象接口（`internal/vector/store.go`），Milvus 实现是 `milvus_store.go`。完整接口定义：
 
-```go
-type Store interface {
-    EnsureCollection(ctx context.Context, collection string, dim int) error
-    Upsert(ctx context.Context, collection string, records []Record) error
-    Search(ctx context.Context, collection string, vector []float32, topK int) ([]SearchHit, error)
-    Delete(ctx context.Context, collection string, ids []int64) error
-    DropCollection(ctx context.Context, collection string) error
-}
-```
+<<< @/examples/reference/backend/internal/vector/store.go
 
-Milvus 是 schema-first："插入不会自动建集合"。`EnsureCollection` 幂等执行：不存在就建集合 schema（`id / doc_id / seq / page / content / dense` 向量列）→ 建 HNSW 索引 → Load。集合分为知识库集合 `kb_{id}` 和长期记忆集合 `memories`（字段略有不同）。
+Milvus 是 schema-first："插入不会自动建集合"。`EnsureCollection` 幂等执行：不存在就建集合 schema（`id / doc_id / seq / page / content / dense` 向量列）→ 建 HNSW 索引 → Load。集合分为知识库集合 `kb_{id}` 和长期记忆集合 `memories`（字段略有不同）。完整 Milvus 实现 `internal/vector/milvus_store.go`：
 
-写入流程（`internal/rag/engine/engine.go`）：
+<<< @/examples/reference/backend/internal/vector/milvus_store.go
 
-```go
-// ① 分块写 PG（必须先有 chunk.ID，才能作为 Milvus 主键）
-e.repo.BatchCreate(ctx, chunks)
+写入与检索流程都在 `internal/rag/engine/engine.go`。完整源码：
 
-// ② 按 batch_embed=64 分批向量化并写入 Milvus
-for i := 0; i < len(chunks); i += batch {
-    texts := ...
-    vecs, err := e.gateway.Embed(ctx, e.embedMdl(), texts)
-    records := ...
-    e.store.Upsert(ctx, collection, records)
-}
-```
+<<< @/examples/reference/backend/internal/rag/engine/engine.go
 
 注意 `embedMdl` 是一个**函数**（`func() *llm.ModelDescriptor`），每次调用实时查库解析，这样管理员在后台换了 embedding 模型后不用重启服务。
 
 ## ⑥ 混合检索与 RRF 融合
 
-这是 RAG 最有意思的部分（`Engine.Retrieve`）：
+这是 RAG 最有意思的部分（下面代码摘自上文完整 `engine.go` 的 `Engine.Retrieve`，只保留主干调用顺序）：
 
 ```go
 // ① 稠密检索：问题向量 → Milvus top 25
@@ -150,27 +107,9 @@ fused := Fuse(denseHits, kwHits, e.cfg.RRFK, int(e.cfg.FusedTopN))
 score(d) = Σ  1 / (k + rank_i(d))      k 默认 60，rank 从 1 开始
 ```
 
-只跟"名次"有关，不关心两路原始分数一个 0.8 一个 12.5 不可比的问题。实现很简单：
+只跟"名次"有关，不关心两路原始分数一个 0.8 一个 12.5 不可比的问题。完整 `internal/rag/engine/fusion.go`：
 
-```go
-func Fuse(denseHits []vector.SearchHit, kwHits []ScoredChunk, k float64, topN int) []FusedChunk {
-    byID := map[int64]*entry{}
-    rank := func(i int) float64 { return 1.0 / (k + float64(i+1)) }
-
-    for idx, h := range denseHits {          // 稠密路加分
-        if e := byID[h.ID]; e != nil { e.score += rank(idx) }
-    }
-    for i, h := range kwHits {               // 关键词路加分（或新建）
-        if e := byID[h.Chunk.ID]; e != nil {
-            e.filename = h.Filename
-            e.score += rank(i)
-        } else {
-            byID[h.Chunk.ID] = &entry{chunk: h.Chunk, filename: h.Filename, score: rank(i)}
-        }
-    }
-    // 按 score 降序排序，取前 topN
-}
-```
+<<< @/examples/reference/backend/internal/rag/engine/fusion.go
 
 > 小坑（源码注释专门提醒）：若启用 rerank，阈值过滤用的是 rerank 分数（0~1）；未启用时分数是 RRF 分（约 0.01~0.03），所以阈值过滤只在 rerank 生效时应用，否则会误杀全部结果。
 
@@ -199,5 +138,21 @@ func Fuse(denseHits []vector.SearchHit, kwHits []ScoredChunk, k float64, topN in
 | 建知识库报"未找到可用的向量化模型配置" | 没有 embedding 类型模型 | 管理后台新增 `bge-m3` embedding 模型 |
 | 中文关键词检索差 | 教学版用 bigram 分词 | 可演进为 jieba 等分词器 |
 | MinIO 上传失败 | bucket 权限/凭据 | 核对 `configs/config.yaml` 与 compose 中 minioadmin |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch10-rag/`。为了让示例离线也能运行，用“字符 bigram 哈希”代替真实 embedding；换成真实模型时只需替换 `embed` 函数，把 `Store` 换成 Milvus。示例只用标准库；真实后端额外使用 Milvus SDK、`github.com/dslipak/pdf`、GORM，完整依赖见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+go run ./ch10-rag
+```
+
+示例离线用字符 bigram 哈希向量做稠密检索，然后打印两条命中片段和拼好的提示词；实际输出以运行结果为准（top1 为 doc-2 的首个片段，top2 为 doc-1 的片段）。
+
+完整 `main.go`：
+
+<<< @/examples/go/ch10-rag/main.go
 
 下一章：让 Agent 记住用户——[记忆系统](/guide/memory)。

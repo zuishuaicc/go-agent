@@ -26,33 +26,20 @@
 
 ## ② 工具注册表（Registry）
 
-内置工具的 Go 实现登记在一张"名字 → 函数"的表里：
+内置工具的 Go 实现登记在一张"名字 → 函数"的表里。接口定义见 `internal/tool/executor.go`：
 
-```go
-type BuiltinHandler func(ctx context.Context, args map[string]any, raw string) (string, error)
+<<< @/examples/reference/backend/internal/tool/executor.go
 
-type Registry interface {
-    Register(code string, h BuiltinHandler)
-    Get(code string) (BuiltinHandler, bool)
-    Codes() []string
-}
-```
+实现见 `internal/tool/registry.go`（用 `sync.RWMutex` 保护 map，支持并发读写；同 code 覆盖注册，便于测试替换）：
 
-实现（`internal/tool/registry.go`）用 `sync.RWMutex` 保护 map，支持并发读写。注册工具只要一行：
+<<< @/examples/reference/backend/internal/tool/registry.go
 
-```go
-func RegisterSimple(r Registry) {
-    r.Register("calculator", runCalculator)
-    r.Register("datetime", runDatetime)
-}
-```
-
-`main.go` 启动时注册它们：
+`main.go` 启动时注册它们（摘自 `cmd/server/main.go`，完整入口见工程骨架章节）：
 
 ```go
 reg := tool.NewRegistry()
 tool.RegisterSimple(reg)                                       // calculator, datetime
-tool.RegisterWeb(reg, tool.SearchConfig{SearxngURL: cfg.Search.SearngXURL}) // web_search, http_client
+tool.RegisterWeb(reg, tool.SearchConfig{SearxngURL: cfg.Search.SearxngURL}) // web_search, http_client
 tool.RegisterFiles(reg, tool.FileOpsConfig{BaseDir: "./data/files", MaxSize: 10 << 20})
 tool.RegisterDBQuery(reg, db)                                  // db_query
 // code_exec 仅在 sandbox.enabled=true 时注册
@@ -72,32 +59,17 @@ tool.RegisterDBQuery(reg, db)                                  // db_query
 | `db_query` | 只读 SQL 查询 | **是** | 只允许 SELECT，防注入 |
 | `kb_search` | 知识库混合检索 | 否 | 依赖 RAG 引擎 |
 
+以上 8 个内置工具的种子数据完整定义在 `migrations/002_seed.up.sql`：
+
+<<< @/examples/reference/backend/migrations/002_seed.up.sql
+
 ## ③ 写一个最简单的工具：calculator
 
-完整实现（`internal/tool/builtin_simple.go`）：
+完整实现 `internal/tool/builtin_simple.go`（`RegisterSimple`、`runCalculator`、`runDatetime`）：
 
-```go
-func runCalculator(_ context.Context, args map[string]any, _ string) (string, error) {
-    expression, _ := args["expression"].(string)
-    if expression == "" {
-        return "", fmt.Errorf("expression is required")
-    }
-    // 编译表达式为程序：只允许算术运算，禁用所有内置函数（避免任意代码执行）
-    program, err := expr.Compile(expression, expr.AsFloat64(), expr.DisableAllBuiltins())
-    if err != nil {
-        return "", fmt.Errorf("invalid expression: %v", err)
-    }
-    out, err := expr.Run(program, nil)
-    if err != nil {
-        return "", fmt.Errorf("evaluate: %v", err)
-    }
-    val, _ := out.(float64)
-    if val == math.Trunc(val) {
-        return strconv.FormatFloat(val, 'f', -1, 64), nil  // 1.0 -> "1"
-    }
-    return strconv.FormatFloat(val, 'f', 6, 64), nil
-}
-```
+<<< @/examples/reference/backend/internal/tool/builtin_simple.go
+
+其中 `runCalculator` 用 `expr.Compile(..., expr.AsFloat64(), expr.DisableAllBuiltins())` 只允许算术运算并禁用所有内置函数，避免任意代码执行；参数名是 `expression`。
 
 请留意两点：
 1. **Args 是 `map[string]any`**，从 JSON 解析来的数字是 `float64`，取参数要断言并处理失败；
@@ -105,7 +77,7 @@ func runCalculator(_ context.Context, args map[string]any, _ string) (string, er
 
 ## ④ 统一执行器：所有工具调用的唯一入口
 
-Agent 不直接调 handler，而是调 `tool.Executor` 接口：
+Agent 不直接调 handler，而是调 `tool.Executor` 接口（完整定义见上文 `executor.go`，核心签名如下）：
 
 ```go
 type Executor interface {
@@ -125,17 +97,9 @@ type ToolResult struct {
 
 `List` 做三件事：解析 Agent 的 `tools` 字段（只绑定该 Agent 允许用的工具）→ 查 `tools` 表 → 转成 `llm.ToolDef`（name/description/parameters）。**Agent 只能看到配置里绑定的工具**，不是所有工具都能用。
 
-`Invoke` 是一条完整的安全管道（`internal/tool/executor_impl.go`）：
+`Invoke` 是一条完整的安全管道：超时控制 → panic recover → 查注册表 → 解析 argsJSON → 执行 handler → 按成功/超时/错误包装成 `ToolResult`，并把错误结构化回传模型。完整 `internal/tool/executor_impl.go`：
 
-```text
-查工具超时配置 (timeout_ms，默认 30s)
-  → 创建带超时的 context
-  → defer recover()：handler panic 也不能打崩 Agent
-  → 查注册表拿到 handler
-  → 解析模型给的 argsJSON（失败也作为结构化错误返回）
-  → 执行 handler
-  → 成功 / 超时 / 错误 → 统一包装成 ToolResult
-```
+<<< @/examples/reference/backend/internal/tool/executor_impl.go
 
 **最重要的设计原则**：工具出错时不要抛异常终止 Agent，而是把错误结构化地返回给模型（`{"error": "..."}`），这样模型能自我修正——比如参数写错了看到报错后重试一次。
 
@@ -147,6 +111,10 @@ type ToolResult struct {
 - `db_query` 只用只读连接/校验，拒绝非 SELECT、禁止分号多语句；
 - `http_client` 校验 URL 域名白名单；
 - `code_exec` 走 `internal/tool/sandbox.go`：用 Docker SDK 创建一次性容器，`NetworkMode: "none"`（无网络）、内存 512MB、1 CPU、最多 64 个进程（防 fork 炸弹）、超时强杀，并且**只存代码的 sha256 哈希**到 `sandbox_executions` 表，不存代码原文。
+
+完整 `internal/tool/sandbox.go`：
+
+<<< @/examples/reference/backend/internal/tool/sandbox.go
 
 沙箱默认关闭：`configs/config.yaml` 中 `sandbox.enabled: false`。打开前需构建镜像 `nexus/sandbox:latest`（包含 python3/go/sh）并在宿主机能连 Docker。
 
@@ -198,5 +166,55 @@ type ToolResult struct {
 
 - 在对话里对绑定了 `calculator` 的 Agent 说「帮我算 (123+456)*7」，应看到工具调用事件及结果 `4053`（在 SSE 中表现为 `tool_call` → `tool_result` 事件，前端显示决策链）；
 - 看 `GET /api/v1/tools` 返回的列表（登录后）包含 8 个工具。
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch08-tools/`，实现：工具注册表、JSON Schema 定义、参数解析、超时、panic recover 与结构化 ToolResult，内置 calculator 与真实 `internal/tool/builtin_simple.go` 一致（`expression` + expr-lang 沙箱求值）。示例的第三方依赖是 `github.com/expr-lang/expr`（统一模块已声明；自己建模块时 `go get github.com/expr-lang/expr@v1.17.8`）：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+go run ./ch08-tools
+```
+
+预期输出：
+
+```text
+tool definitions:
+[
+  {
+    "name": "calculator",
+    "description": "执行四则运算表达式求值，输入合法的数学表达式",
+    "parameters": {
+      "properties": {
+        "expression": {
+          "description": "数学表达式",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expression"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "panic_demo",
+    "description": "演示 panic 兜底",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  }
+]
+calculator((1+2)*3) => output=9 status=ok elapsed_ms=0
+calculator(empty) => output={"error": "expression is required"} status=error
+panic_demo => output={"error":"tool panic: boom from tool"} status=error
+not_exist => output={"error":"unknown tool: not_exist"} status=error
+```
+
+完整 `main.go`：
+
+<<< @/examples/go/ch08-tools/main.go
 
 下一章把这些能力串起来：[ReAct 智能体与流式对话](/guide/agent)。

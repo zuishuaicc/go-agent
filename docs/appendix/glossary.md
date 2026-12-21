@@ -64,8 +64,8 @@
 | **优雅关停** | 收到退出信号后停止接收新请求，等待进行中的请求处理完再退出 | `h.Shutdown(shutdownCtx)` |
 | **单飞（Singleflight）** | 多个并发调用合并成一次执行，共享结果；用于前端 refresh token | `refreshOnce()` |
 | **幂等（Idempotent）** | 同一操作执行多次结果相同；如文档已 ready 时 Worker 跳过重复任务 | `handleDocETL` |
-| **熔断（Circuit Breaker）** | 某上游错误率过高时暂时直接拒绝请求，给它恢复时间，避免雪崩 | `internal/llm/circuit.go` |
-| **限流 / 信号量** | 限制并发或速率；网关按供应商限制最多 16 个并发调用 | `internal/llm/semaphore.go` |
+| **熔断（Circuit Breaker）** | 某上游错误率过高时暂时直接拒绝请求，给它恢复时间，避免雪崩 | `internal/llm/fallback.go` |
+| **限流 / 信号量** | 限制并发或速率；网关按供应商限制最多 16 个并发调用 | `internal/llm/ratelimiter.go` |
 | **重试退避（Backoff）** | 失败后等待逐渐变长再重试（指数退避+抖动），避免瞬间压垮上游 | `internal/llm/retry.go` |
 | **降级 / Fallback** | 主模型不可用时自动改用备用模型 | `llm.Gateway` |
 | **多智能体 Host/Expert** | 一个调度 Agent（Host）根据问题选择专家 Agent 处理，再汇总结果 | `internal/agent/host/` |

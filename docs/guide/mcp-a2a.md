@@ -31,79 +31,17 @@ MCP 也跑在 HTTP 上（Streamable HTTP 传输），请求/响应都是 JSON-RP
 - 握手后服务端可能通过 `Mcp-Session-Id` 响应头下发会话 ID，后续请求要原样带回；
 - 支持在 `headers` 里配置自定义鉴权头（如 `Authorization: Bearer ...`）。
 
-客户端结构非常简洁：
+客户端完整实现 `internal/mcp/client.go`（Streamable HTTP、JSON/SSE 兼容响应、`Mcp-Session-Id`、`initialize`/`tools/list`/`tools/call`）：
 
-```go
-type Client struct {
-    baseURL     string
-    headers     map[string]string
-    httpClient  *http.Client
-    nextID      int64
-    sessionID   string // Streamable HTTP 会话（Mcp-Session-Id 头）
-    initialized bool
-}
-```
+<<< @/examples/reference/backend/internal/mcp/client.go
 
 ## ② 接入 MCP 工具的完整流程
 
-管理后台「集成中心 → MCP」添加一个 Server 后，点击「同步工具」。`MCPService.SyncTools`（`internal/service/mcpsvc.go`）：
+管理后台「集成中心 → MCP」添加一个 Server 后，点击「同步工具」。完整 `internal/service/mcpsvc.go`：
 
-```text
-① 建连握手：client.ListTools 内部惰性完成 initialize
-② 工具发现：tools/list 拿到远程工具定义（name / description / inputSchema）
-③ 全量替换：删除该 server 下旧工具记录，按新定义重新写入 tools 表
-            code = "mcp:<serverID>:<远端工具名>"，type = mcp
-④ 注册 handler：往工具注册表注册一个闭包，执行时再查库取最新 URL/headers，
-            所以改了服务端地址不用重新注册
-⑤ 状态回写：status=connected、last_health_at、tools_cache(JSONB)
-```
+<<< @/examples/reference/backend/internal/service/mcpsvc.go
 
-核心片段：
-
-```go
-func (s *MCPService) SyncTools(ctx context.Context, serverID int64) ([]model.Tool, error) {
-    srv, err := s.get(ctx, serverID)
-    if err != nil {
-        return nil, err
-    }
-
-    // ① 建连 → ② tools/list
-    client := mcp.NewClient(srv.URL, parseHeaders(srv.Headers))
-    defs, err := client.ListTools(ctx)
-    if err != nil {
-        s.markStatus(ctx, srv, "error")
-        return nil, errcode.ErrMCPConnFail.WithCause(err)
-    }
-
-    // ③ 全量替换
-    repo := s.svcs.Deps.Repos
-    if err := repo.MCP.DeleteToolsByServer(ctx, srv.ID); err != nil {
-        return nil, errcode.ErrInternal.WithCause(err)
-    }
-    var tools []model.Tool
-    for _, d := range defs {
-        params, _ := json.Marshal(schemaOrEmpty(d.InputSchema))
-        t := model.Tool{
-            Code: mcpToolCode(srv.ID, d.Name), Name: d.Name,
-            Type: model.ToolTypeMCP, Description: d.Description,
-            Parameters: params, MCPServerID: &srv.ID, TimeoutMs: 60000, Status: 1,
-        }
-        _ = repo.Tool.Create(ctx, &t)
-        tools = append(tools, t)
-        s.registerHandler(srv.ID, d.Name) // ④
-    }
-
-    // ⑤ 回写状态
-    now := time.Now()
-    srv.Status = "connected"
-    srv.LastHealthAt = &now
-    if cache, err := json.Marshal(defs); err == nil {
-        srv.ToolsCache = cache
-    }
-    _ = repo.MCP.Update(ctx, srv)
-    return tools, nil
-}
-```
+`SyncTools` 的流程：建连握手 → `tools/list` 发现工具 → 全量替换该 server 的工具记录（`code = "mcp:<serverID>:<远端工具名>"`，`type = mcp`）→ 注册执行闭包（每次执行重新查库取最新 URL/headers）→ 回写 `connected` 状态与 `tools_cache`。
 
 **好看的地方**：MCP 工具同步后跟内置工具完全一样躺在 `tools` 表里。Agent 只要绑定了该工具的 `code`，ReAct 循环调用它时走的还是同一个 `tool.Executor`，不需要任何特判。这就是「协议适配层」的威力：接入新生态不改 Agent 核心。
 
@@ -137,32 +75,42 @@ A2A 用两个端点描述一个 Agent：
 | `message/ping` | 存活探测 |
 | （定义保留）`tasks/get` | 查询任务状态 |
 
-任务状态：`submitted → working → completed / failed`。教学版实现同步等待结果，返回 `Task{ID, State: completed, Messages: [agent 回答], Artifacts: [{name:"answer", ...}]}`。
+任务状态：`submitted → working → completed / failed`。教学版实现同步等待结果，返回 `Task`（JSON 字段：`id`、`status`、`messages`、`artifacts`；Go 结构体字段名是 `State`，json tag 为 `status`）。
 
-服务端代码在 `internal/a2a/server.go`，协议层极薄——它不包含任何 Agent 逻辑，而是通过回调把文本交给业务层执行：
+完整 `internal/a2a/types.go`（`AgentCard`、`Task`、`Message`、`Part`、方法与状态常量）：
 
-```go
-type AgentFunc func(ctx context.Context, text string) (string, error)
+<<< @/examples/reference/backend/internal/a2a/types.go
 
-func NewServer(card *AgentCard, handler AgentFunc) *Server { ... }
-```
+完整 `internal/a2a/server.go`（名片端点、JSON-RPC 分发、`message/send` 与 `message/ping`）：
 
-`main.go` 装配时把回调接到平台的对话服务，并监听独立端口 `:8082`：
+<<< @/examples/reference/backend/internal/a2a/server.go
+
+`cmd/server/main.go` 装配时把回调接到平台调用服务，并监听独立端口 `:8082`（下面为 `startA2AServer` 函数完整源码）：
 
 ```go
 func startA2AServer(cfg *config.Config, svcs *service.Services) {
-    card := &a2a.AgentCard{
-        Name: cfg.A2A.Name, Description: cfg.A2A.Desc,
-        URL:  fmt.Sprintf("http://127.0.0.1:%s/a2a", cfg.A2A.Port),
-        Version: "2.0.0", Protocol: "0.2.9",
-        Skills: []a2a.AgentSkill{{Name: "chat", Description: "通用对话与工具调用"}},
-    }
-    handler := func(ctx context.Context, text string) (string, error) {
-        return svcs.A2A.InvokeLocal(ctx, 0, text) // 0 = 默认助手
-    }
-    mux := http.NewServeMux()
-    a2a.NewServer(card, handler).RegisterRoutes(mux)
-    go http.ListenAndServe(":"+cfg.A2A.Port, mux)
+	card := &a2a.AgentCard{
+		Name:        cfg.A2A.Name,
+		Description: cfg.A2A.Desc,
+		URL:         fmt.Sprintf("http://127.0.0.1:%s/a2a", cfg.A2A.Port),
+		Version:     "2.0.0",
+		Protocol:    "0.2.9",
+		Capabilities: struct {
+			Streaming bool `json:"streaming"`
+		}{Streaming: false},
+		Skills: []a2a.AgentSkill{{Name: "chat", Description: "通用对话与工具调用"}},
+	}
+	handler := func(ctx context.Context, text string) (string, error) {
+		return svcs.A2A.InvokeLocal(ctx, 0, text)
+	}
+	mux := http.NewServeMux()
+	a2a.NewServer(card, handler).RegisterRoutes(mux)
+	go func() {
+		observability.LogInfo("a2a server listening", "port", cfg.A2A.Port)
+		if err := http.ListenAndServe(":"+cfg.A2A.Port, mux); err != nil {
+			observability.LogError("a2a server exited", "err", err.Error())
+		}
+	}()
 }
 ```
 
@@ -176,16 +124,13 @@ func startA2AServer(cfg *config.Config, svcs *service.Services) {
 - **健康检查**：重新拉名片，刷新快照和状态。
 - **委派任务** `SendTask`：调 `client.SendMessage(baseURL, text)` → 从返回的 `Task.Artifacts` / `Messages` 提取文本。
 
-客户端调用（`internal/a2a/client.go` 逻辑）：
+客户端完整 `internal/a2a/client.go`（拉取名片、发送 `message/send` 并解析 `Task`）：
 
-```text
-FetchCard(baseURL)  → GET {baseURL}/.well-known/agent.json
-SendMessage(baseURL, text)
-  → POST {baseURL}/a2a
-    body: {"jsonrpc":"2.0","id":1,"method":"message/send",
-           "params":{"message":{"role":"user","parts":[{"type":"text","text":text}]}}}
-  → 解析 result 为 Task，返回
-```
+<<< @/examples/reference/backend/internal/a2a/client.go
+
+A2A 业务服务完整 `internal/service/a2asvc.go`（注册验活、健康检查、委派任务）：
+
+<<< @/examples/reference/backend/internal/service/a2asvc.go
 
 管理接口（admin）：`GET/POST/DELETE /api/v1/admin/a2a/agents`、`POST .../:id/health`、`POST .../:id/tasks`。
 
@@ -203,7 +148,7 @@ curl -s -X POST http://localhost:8082/a2a \
   -d '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"role":"user","parts":[{"type":"text","text":"用一句话介绍你自己"}]}}}'
 ```
 
-返回 `task.state=completed` 和 `artifacts` 里的回答，说明成功了。
+返回的 `result` 是 `Task`：`status` 为 `completed`，`messages` 里有 agent 回答，`artifacts` 里有 `{name:"answer", parts:[{type:"text",...}]}`。
 
 **接入一个 MCP Server**（示例：官方 filesystem server 或任意 Streamable HTTP MCP 服务）：
 
@@ -221,5 +166,38 @@ curl -s -X POST http://localhost:8082/a2a \
 | 调用 MCP 工具超时 | 远端工具慢（默认超时 60s） | 优化远端或调整工具 `timeout_ms` |
 | A2A 注册失败 | 目标未实现 `/.well-known/agent.json` 或跨域/地址不可达 | 先用 curl 访问名片地址 |
 | A2A 任务返回 failed | 对端 Agent 内部报错 | 查看对端日志；本平台若报模型未配置，先配模型 |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch13-mcp-a2a/`，一个进程同时提供最小 MCP JSON-RPC 端点和 A2A Agent Card / `message/send`（与真实 `internal/a2a` 协议字段对齐）。示例仅用 Go 标准库，无需新增第三方依赖；统一模块首次运行先下载已有依赖：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+go run ./ch13-mcp-a2a
+```
+
+另开终端验证：
+
+```bash
+curl -s http://127.0.0.1:8083/.well-known/agent.json
+
+curl -s -X POST http://127.0.0.1:8083/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+curl -s -X POST http://127.0.0.1:8083/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"calculator","arguments":{"a":123,"b":456,"op":"*"}}}'
+# {"jsonrpc":"2.0","id":2,"result":{"content":[{"text":"56088","type":"text"}]}}
+
+curl -s -X POST http://127.0.0.1:8083/a2a \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"message/send","params":{"message":{"role":"user","parts":[{"type":"text","text":"hello"}]}}}'
+```
+
+完整 `main.go`：
+
+<<< @/examples/go/ch13-mcp-a2a/main.go
 
 下一章看支撑这些能力稳定运行的幕后设施：[异步任务与可观测性](/guide/async-observability)。

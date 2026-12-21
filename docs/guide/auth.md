@@ -15,76 +15,30 @@
 
 ## ② 密码：bcrypt 哈希
 
-注册时（`internal/service/auth.go`）：
-
-```go
-hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-u := &model.User{Username: in.Username, Email: in.Email, PasswordHash: string(hash)}
-```
-
-登录时：
-
-```go
-if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
-    return nil, errcode.ErrLoginFailed
-}
-```
+注册与登录的完整实现都在 `internal/service/auth.go`：
 
 - 同一个密码每次 Hash 结果都不同（自带随机盐），所以数据库里看不到明文、无法反推；
-- **永远不要自己写加密算法存密码**，也不要用 MD5/SHA256（可被彩虹表/暴力破解），用 bcrypt/argon2。
+- **永远不要自己写加密算法存密码**，也不要用 MD5/SHA256（可被彩虹表/暴力破解），用 bcrypt/argon2；
+- 注册规则：用户名 3~64 字符、邮箱格式、密码 12~72 字节；第一个注册的用户自动成为 `admin`。
 
-注册规则：用户名 3~64 字符、邮箱格式、密码 12~72 字节；第一个注册的用户自动成为 `admin`。
+完整 `internal/service/auth.go`：
+
+<<< @/examples/reference/backend/internal/service/auth.go
 
 ## ③ 签发与校验 JWT
 
-`internal/security/jwt.go` 核心代码（可复制理解，完整实现见源码）：
+`internal/security/jwt.go` 完整实现（包含 `Generate`、`Parse`、随机 `jti`、issuer 区分与过期处理）：
 
-```go
-type Claims struct {
-    UserID   int64  `json:"uid"`
-    Role     string `json:"role"`
-    Username string `json:"username"`
-    jwt.RegisteredClaims
-}
-
-func (m *JWTManager) Generate(userID int64, role, username string) (*TokenPair, error) {
-    now := time.Now()
-    // Access Token：issuer=nexus-agent
-    access := jwt.NewWithClaims(jwt.SigningMethodHS256, &Claims{
-        UserID: userID, Role: role, Username: username,
-        RegisteredClaims: jwt.RegisteredClaims{
-            ExpiresAt: jwt.NewNumericDate(now.Add(m.accessTTL)),
-            IssuedAt:  jwt.NewNumericDate(now),
-            Issuer:    "nexus-agent",
-            ID:        newTokenID(),
-        },
-    })
-    accessStr, _ := access.SignedString(m.secret)
-
-    // Refresh Token：issuer=nexus-agent:refresh（区分类型，防止拿 Access 当 Refresh）
-    refresh := jwt.NewWithClaims(jwt.SigningMethodHS256, &Claims{
-        UserID: userID, Role: role, Username: username,
-        RegisteredClaims: jwt.RegisteredClaims{
-            ExpiresAt: jwt.NewNumericDate(now.Add(m.refreshTTL)),
-            IssuedAt:  jwt.NewNumericDate(now),
-            Issuer:    "nexus-agent:refresh",
-            ID:        newTokenID(),
-        },
-    })
-    refreshStr, _ := refresh.SignedString(m.secret)
-    return &TokenPair{AccessToken: accessStr, RefreshToken: refreshStr,
-        ExpiresIn: int64(m.accessTTL.Seconds()), UserID: userID}, nil
-}
-```
+<<< @/examples/reference/backend/internal/security/jwt.go
 
 校验时要点：
 - 必须校验签名算法是 HMAC（防 `alg=none` 攻击）；
-- 按 `isRefresh` 检查 `Issuer` 是哪种令牌；
+- 按 `isRefresh` 检查 `Issuer` 是哪种令牌（`nexus-agent` / `nexus-agent:refresh`）；
 - 过期返回 `jwt.ErrTokenExpired`，上层统一转「凭证失效」。
 
 ## ④ 刷新与登出：Redis 白名单 + 一次性轮换
 
-登录成功把 refresh token 加入 Redis Set 白名单：
+登录成功把 refresh token 加入 Redis Set 白名单（下面两段均摘自上文完整 `auth.go`，便于单独阅读关键逻辑）：
 
 ```go
 func (s *AuthService) StoreRefreshToken(ctx context.Context, userID int64, token string, ttl time.Duration) error {
@@ -115,76 +69,23 @@ return 1
 
 ## ⑤ 中间件：Auth 与 AdminOnly
 
-`internal/api/middleware.go`（可复制，作用是解析 Header 中的 Bearer Token 并把 `Claims` 放入请求上下文）：
+`internal/api/middleware.go` 完整源码（包含 CORS、Recovery、访问日志、Tracing、Auth、AdminOnly 以及错误包络常量）：
 
-```go
-func Auth(jwt *security.JWTManager) app.HandlerFunc {
-    return func(ctx context.Context, c *app.RequestContext) {
-        auth := string(c.GetHeader("Authorization"))
-        token := ""
-        if strings.HasPrefix(auth, "Bearer ") {
-            token = strings.TrimPrefix(auth, "Bearer ")
-        }
-        if token == "" {
-            abort(c, 401, errUnauthorized)
-            return
-        }
-        claims, err := jwt.Parse(token, false)
-        if err != nil {
-            abort(c, 401, errTokenInvalid)
-            return
-        }
-        c.Set("auth_claims", claims)
-        c.Next(ctx)
-    }
-}
+<<< @/examples/reference/backend/internal/api/middleware.go
 
-func AdminOnly() app.HandlerFunc {
-    return func(ctx context.Context, c *app.RequestContext) {
-        if !isAdmin(c) {
-            abort(c, 403, errForbidden)
-            return
-        }
-        c.Next(ctx)
-    }
-}
-```
+Handler 里取当前用户 ID、判断管理员的辅助函数在 `internal/api/handler.go`，完整源码：
 
-Handler 里这样取当前用户：
+<<< @/examples/reference/backend/internal/api/handler.go
 
-```go
-func userID(c *app.RequestContext) int64 {
-    if claims, ok := c.Get("auth_claims").(*security.Claims); ok {
-        return claims.UserID
-    }
-    return 0
-}
-```
+认证组与用户/管理组路由注册在 `internal/api/router.go`，完整源码：
 
-路由注册（`router.go`）：
-
-```go
-auth := v1.Group("/auth")
-auth.POST("/login", h.Login)
-auth.POST("/refresh", h.Refresh)
-auth.POST("/logout", Auth(jwt), h.Logout)
-
-user := v1.Group("", Auth(jwt))          // 这一组都要登录
-admin := v1.Group("/admin", Auth(jwt), AdminOnly())
-```
+<<< @/examples/reference/backend/internal/api/router.go
 
 ## ⑥ 敏感配置加密：AES-256-GCM
 
-模型供应商的 `api_key` 要落库给后端调用模型用，不能明文存。`internal/security/encryption.go` 用主密钥（`NX_SECRET_KEY`）派生 AES-256 密钥，加密后存 `base64(nonce + 密文)`：
+模型供应商的 `api_key` 要落库给后端调用模型用，不能明文存。`internal/security/encryption.go` 用主密钥（`NX_SECRET_KEY`）派生 AES-256 密钥，加密后存 `base64(nonce + 密文)`。完整实现：
 
-```go
-func (e *Encryptor) Encrypt(plain string) (string, error) {
-    nonce := make([]byte, e.gcm.NonceSize())
-    io.ReadFull(rand.Reader, nonce)
-    ct := e.gcm.Seal(nonce, nonce, []byte(plain), nil)
-    return base64.StdEncoding.EncodeToString(ct), nil
-}
-```
+<<< @/examples/reference/backend/internal/security/encryption.go
 
 写入时 Encrypt，调用模型前 Decrypt。主密钥只在环境变量里，不存数据库——数据库泄露也拿不到 API Key。
 
@@ -224,5 +125,65 @@ curl -s -X POST http://localhost:8080/api/v1/auth/refresh \
 | 密码一直提示错误 | 长度必须在 12~72 字节；或旧库里的老密码哈希格式不兼容 |
 | 改了 `NX_SECRET_KEY` 后模型调用报解密失败 | 之前加密的 API Key 解不开了，需要回管理后台重新填写 |
 | 前端刷新偶尔被踢出 | 并发 refresh 没做单飞；后端 refresh 是一次性原子轮换 |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch06-auth/`，按真实语义实现：注册参数校验（用户名 3~64 字符、合法邮箱、密码 12~72 字节）、首个用户自动成为 `admin`、bcrypt 密码哈希、JWT 双 Token（issuer 区分、`uid` claims）、Refresh Token 一次性轮换（内存白名单模拟 Redis Set）与鉴权中间件。
+
+依赖安装：示例用到 Hertz、`github.com/golang-jwt/jwt/v5`、`golang.org/x/crypto/bcrypt`，统一模块 `docs/examples/go/go.mod` 已声明；完整后端 `auth.go` 还会使用 `github.com/redis/go-redis/v9`。首次运行先 `go mod download`：
+
+```bash
+cd docs/examples/go
+go mod download
+go run ./ch06-auth
+```
+
+<details>
+<summary>如果是在自己的空模块里逐个补依赖</summary>
+
+```bash
+go get github.com/cloudwego/hertz@v0.10.6
+go get github.com/golang-jwt/jwt/v5@v5.3.1
+go get golang.org/x/crypto@v0.55.0
+# 完整后端还需要 Redis 客户端
+go get github.com/redis/go-redis/v9@v9.22.0
+```
+
+</details>
+
+另开终端执行（示例进程默认监听 `:8081`）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8081/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","email":"alice@example.com","password":"secret123456"}'
+# {"code":0,"message":"ok","data":{"id":1,"username":"alice","email":"alice@example.com","role":"admin"}}
+
+LOGIN=$(curl -s -X POST http://127.0.0.1:8081/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"secret123456"}')
+echo "$LOGIN"
+
+ACCESS=$(echo "$LOGIN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["access_token"])')
+REFRESH=$(echo "$LOGIN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["refresh_token"])')
+curl -s http://127.0.0.1:8081/api/v1/me -H "Authorization: Bearer $ACCESS"
+# {"code":0,"message":"ok","data":{"role":"admin","user_id":1,"username":"alice"}}
+
+# 刷新一次成功，旧 refresh token 随即失效
+curl -s -X POST http://127.0.0.1:8081/api/v1/auth/refresh \
+  -H 'Content-Type: application/json' \
+  -d "{\"refresh_token\":\"$REFRESH\"}"
+curl -s -X POST http://127.0.0.1:8081/api/v1/auth/refresh \
+  -H 'Content-Type: application/json' \
+  -d "{\"refresh_token\":\"$REFRESH\"}"
+# 第二次返回 {"code":20103,"message":"invalid refresh token"}
+
+curl -s http://127.0.0.1:8081/api/v1/me
+# {"code":20101,"message":"未登录"}
+```
+
+完整 `main.go`：
+
+<<< @/examples/go/ch06-auth/main.go
 
 下一章让模型开口说话：[LLM 网关](/guide/llm)。

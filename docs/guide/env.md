@@ -14,6 +14,122 @@
 
 > 只有 Podman 也可以，需要把 `backend/Makefile` 里的 `docker compose` 换成 `podman compose`，Prometheus 里的 `host.docker.internal` 换成 `host.containers.internal`。详见[联调与上线](/guide/deploy#podman-适配)。
 
+### 安装 Go 模块依赖
+
+仓库里有两个独立的 Go 模块（各自有 `go.mod`）：
+
+- 完整后端：`backend/`
+- 教学示例：`docs/examples/go/`
+
+拿到仓库后，进入对应模块目录下载 `go.mod` / `go.sum` 已经声明的依赖：
+
+```bash
+# 完整后端依赖（首次拉代码后执行一次）
+cd backend
+go mod download
+
+# 文档里的 go run 示例依赖（首次拉代码后执行一次）
+cd docs/examples/go
+go mod download
+```
+
+> `go mod download` 只下载 `go.mod` 中已有的依赖，不会改动 `go.mod`，也不需要网络每次重新解析。不要在仓库根目录直接 `go run`：根目录没有 `go.mod`，必须先 `cd` 到对应模块目录。
+
+如果你是在空目录里从零敲代码，遇到：
+
+```text
+could not import github.com/xxx/yyy (no required module provides package ...)
+```
+
+说明当前 `go.mod` 还没有这个第三方依赖，执行 `go get` 或 `go mod tidy`：
+
+```bash
+# 方式 A：只补某一个报错的包（在 go.mod 所在目录执行）
+go get github.com/xxx/yyy
+
+# 方式 B：根据源码 import 自动补齐/清理全部依赖（推荐）
+go mod tidy
+
+# 访问 proxy.golang.org 超时时使用国内代理
+GOPROXY=https://goproxy.cn,direct go mod tidy
+```
+
+例如 `internal/api/router.go` 用到 Prometheus：
+
+```bash
+go get github.com/prometheus/client_golang/prometheus
+go get github.com/prometheus/common/expfmt
+```
+
+注意两点：
+
+1. `go get` 只能安装**第三方模块**，不能补项目自己的包。例如报 `package github.com/zuishuaicc/go-agent/internal/security: no required module provides package`，通常是 `backend/internal/security/` 源码目录缺失，要先补源码；
+2. 只把 `internal/api/router.go` 等零散文件复制到空模块里是编译不过的，它依赖整个 `internal/` 源码树。想直接跑请使用 `docs/examples/go` 的完整可运行示例，或复制完整的 `backend/`。
+
+在执行 `go get` / `go mod tidy` 后，IDE（gopls）如果仍显示 `BrokenImport` 或 `No packages found`，重启一下 Go Language Server 或重开窗口即可。
+
+### 安装前端与文档站依赖
+
+前端、最小前端示例、VitePress 文档站都用 **pnpm**（本项目不使用 npm）：
+
+```bash
+# 完整前端
+cd frontend
+pnpm install
+
+# 文档最小前端示例
+cd docs/examples/frontend
+pnpm install
+
+# 本地预览/构建文档站
+cd docs
+pnpm install
+```
+
+### 各章示例需要哪些第三方依赖
+
+统一模块 `docs/examples/go/go.mod` 已声明全部示例依赖，正常只需执行上面的 `go mod download`。下面列出每章涉及的第三方库，方便你迁移到自己的模块时按需 `go get`：
+
+| 章节 | 第三方依赖 | 说明 |
+|---|---|---|
+| Go 零基础 | 无（仅标准库） | `ch03-go-basics` |
+| 工程骨架 | Hertz、Viper、Zap | `ch04-skeleton` |
+| 数据层 | GORM、PostgreSQL 驱动 | 另需启动 PostgreSQL 容器 |
+| 认证安全 | Hertz、`golang-jwt/jwt/v5`、`golang.org/x/crypto` | 完整后端还用到 `go-redis` |
+| LLM 网关 | 无（仅标准库） | 示例用 `net/http` 访问 OpenAI 兼容接口 |
+| 工具系统 | `expr-lang/expr` | `calculator` 表达式求值 |
+| ReAct Agent | 无（仅标准库） | `ch09-agent` |
+| RAG | 无（仅标准库） | 真实后端额外使用 Milvus SDK、PDF 解析库 |
+| 记忆 | 无（仅标准库） | 真实后端额外使用 Milvus SDK、Redis |
+| 工作流 | `expr-lang/expr`、`gopkg.in/yaml.v3` | YAML DSL + 条件表达式 |
+| MCP/A2A | 无（仅标准库） | `ch13-mcp-a2a` |
+| 异步与可观测 | Zap（示例）、Prometheus、OpenTelemetry、Redis | 后三者用于真实后端/Worker 与观测栈 |
+
+完整后端从零初始化时，直接依赖清单（与 `backend/go.mod` 一致；已有现成 `go.mod` 时不需要重复执行，直接 `go mod download`）：
+
+```bash
+go get \
+  github.com/cloudwego/hertz@v0.10.6 \
+  github.com/spf13/viper@v1.21.0 \
+  go.uber.org/zap@v1.28.0 \
+  gorm.io/gorm@v1.30.0 gorm.io/driver/postgres@v1.5.0 gorm.io/datatypes@v1.2.7 \
+  github.com/golang-jwt/jwt/v5@v5.3.1 golang.org/x/crypto@v0.55.0 \
+  github.com/expr-lang/expr@v1.17.8 gopkg.in/yaml.v3@v3.0.1 \
+  github.com/prometheus/client_golang@v1.24.1 github.com/prometheus/common@v0.71.0 \
+  go.opentelemetry.io/otel@v1.46.0 \
+  go.opentelemetry.io/otel/sdk@v1.46.0 \
+  go.opentelemetry.io/otel/trace@v1.46.0 \
+  go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0 \
+  github.com/redis/go-redis/v9@v9.22.0 \
+  github.com/milvus-io/milvus-sdk-go/v2@v2.4.2 \
+  github.com/minio/minio-go/v7@v7.3.0 \
+  github.com/docker/docker@v28.5.2+incompatible \
+  github.com/dslipak/pdf@v0.0.2 \
+  github.com/golang-migrate/migrate/v4@v4.19.1
+```
+
+> 三个命令的关系：`go mod download` 按已有 `go.mod` 下载；`go get` 添加/升级某个依赖；`go mod tidy` 按源码实际 import 整理全部依赖。首次拿到现成项目只用第一条，自己新增 import 报错时用后面两种。
+
 ## ② 启动基础设施
 
 ```bash
@@ -31,7 +147,7 @@ docker compose -f deployments/docker-compose.yaml --profile core up -d
 
 | 容器 | 端口 | 作用 | 默认账号 |
 |---|---|---|---|
-| postgres | 5432 | 关系数据库：用户、会话、消息、知识库元数据 | `nexus / nexus123` |
+| postgres | 5432 | 项目独立容器（不依赖本机 PostgreSQL）：用户、会话、消息、知识库元数据 | `nexus / nexus123`，数据库 `nexus_agent` |
 | redis | 6380 | 缓存、Token 白名单、异步任务队列 | 无密码 |
 | minio | 9000 / 9001 | 对象存储（文档原件） | `minioadmin / minioadmin` |
 | etcd | —（仅内网） | Milvus 的元数据存储依赖 | — |
@@ -100,6 +216,7 @@ make run-worker
 ### 启动顺序总结
 
 ```text
+0. cd backend && go mod download；cd frontend && pnpm install
 1. make compose-core   （容器：PG/Redis/MinIO/Milvus/etcd）
 2. make migrate        （建表 + 管理员）
 3. make run            （后端 API :8080）
@@ -154,7 +271,47 @@ curl -s -X POST http://localhost:8080/api/v1/auth/login \
 | `pull access denied for minio/minio` | 镜像仓库不存在 | 用 `pgsty/minio:latest` |
 | 对话报「默认模型未配置」/ 模型错误 | 没填 API Key | 管理后台→模型配置里填 Key |
 | 端口冲突 | 本机已占用 5432 等 | 修改 `docker-compose.yaml` 映射和 `configs/config.yaml` |
+| 报 `could not import ... (no required module provides package)` / `BrokenImport` | 当前 `go.mod` 没声明第三方依赖 | 在 `backend/` 或 `docs/examples/go/` 执行 `go mod tidy`；只缺一个包时 `go get <包路径>` |
+| IDE 报 `No packages found for open file ... (go list)` | `go list` 加载包失败（缺依赖、缺项目内部目录或 `go.mod` 未整理） | 先 `go mod tidy`；确认同目录源码完整；`cd 对应模块 && go build ./...` 定位真正错误 |
+| 报 `undefined: logError` 等小写函数 | 只复制了单个 `.go` 文件，缺同 `package` 的配套文件 | 同目录放齐同包文件（如 `response.go` 需要 `logging.go`）；按包编译 `go build ./...` 而不是只编译单文件 |
+| `go get` / `go mod tidy` 卡住或 `i/o timeout` | 无法访问 `proxy.golang.org` | `GOPROXY=https://goproxy.cn,direct go mod tidy` |
 
 更多排错见[常见问题与排错](/appendix/faq)。
+
+## 本章完整可运行代码
+
+本章的完整编排文件在 `docs/examples/ch02-env/`。直接进入该目录启动核心基础设施：
+
+```bash
+cd docs/examples/ch02-env
+docker compose --profile core up -d
+docker compose --profile core ps
+```
+
+核心 6 个容器：`postgres`、`redis`、`minio`、`etcd`、`milvus`、`milvus-minio`。首次启动后确认 `postgres` 变为 `healthy`（启动时长以实际为准）：
+
+```text
+NAME                        IMAGE                         STATUS
+nexus-agent-postgres-1      postgres:19-alpine            Up 2 minutes (healthy)
+nexus-agent-redis-1         redis:7-alpine                Up 2 minutes
+nexus-agent-minio-1         pgsty/minio:latest            Up 2 minutes
+nexus-agent-etcd-1          quay.io/coreos/etcd:v3.5.14   Up 2 minutes
+nexus-agent-milvus-1        milvusdb/milvus:v2.5.6        Up 2 minutes
+nexus-agent-milvus-minio-1  pgsty/minio:latest            Up 2 minutes
+```
+
+完整 `docker-compose.yaml`：
+
+<<< @/examples/ch02-env/docker-compose.yaml
+
+观测栈使用的 Prometheus 配置 `prometheus/prometheus.yml`：
+
+<<< @/examples/ch02-env/prometheus/prometheus.yml
+
+Grafana 数据源配置 `grafana/provisioning/datasources/prometheus.yaml`：
+
+<<< @/examples/ch02-env/grafana/provisioning/datasources/prometheus.yaml
+
+> 说明：`--profile core` 只需要上面这些文件与 `init/` 目录；`--profile full` 里的 Ollama / SearXNG 配置与完整项目一致。示例目录里的 `init/README.md` 保证 PostgreSQL 初始化挂载目录存在。
 
 下一步：正式动手写代码之前，先花一章补齐 [Go 零基础](/guide/go-basics)。

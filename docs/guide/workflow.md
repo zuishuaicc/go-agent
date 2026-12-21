@@ -71,48 +71,15 @@ edges: [search, write, audit, send]
 5. **DFS 染色判环**，不允许循环（`condition` 的 then/else 也视为后继）；
 6. 省略 `edges` 时自动线性连接。
 
-前端 API `POST /api/v1/workflows/validate` 可在保存前调用校验，把错误直接提示给用户。核心判环代码不复杂，建议读一下 `dsl.go` 的 `checkCycle`。
+前端 API `POST /api/v1/workflows/validate` 可在保存前调用校验，把错误直接提示给用户。完整 `internal/workflow/dsl.go`（DSL 结构、`ParseDSL`、`Validate`、`Next` 与 `checkCycle`）：
+
+<<< @/examples/reference/backend/internal/workflow/dsl.go
 
 ## ③ 执行引擎：状态机主循环
 
-`internal/workflow/engine.go` 核心思想：**state 是一个 map**，存放入参和每个节点的输出，后续节点用 <code v-pre>{{节点key}}</code> 引用。
+`internal/workflow/engine.go` 核心思想：**state 是一个 map**，存放入参和每个节点的输出，后续节点用 <code v-pre>{{节点key}}</code> 引用。完整源码：
 
-```go
-func (e *Engine) drive(ctx context.Context, d *DSL, start string, state map[string]any) (*ExecResult, map[string]model.WorkflowStepRun, error) {
-    steps := map[string]model.WorkflowStepRun{}
-    cur := start
-    // 防呆上限：节点数的 2 倍 + 8，防止条件分支反复横跳
-    for i := 0; i < len(d.Nodes)*2+8 && cur != ""; i++ {
-        n := e.node(d, cur)
-        res, cond, wait, err := e.executeNode(ctx, d, n, state)
-
-        steps[cur] = e.snapshot(n, res, err)    // 每步快照（用于持久化和恢复）
-        if err != nil {
-            return &ExecResult{Status: model.RunStatusFailed, Error: err.Error(), Output: state}, steps, nil
-        }
-        if wait {   // human 节点：暂停，等审批后 Resume
-            return &ExecResult{Status: model.RunStatusWaiting, WaitKey: cur, Output: state}, steps, nil
-        }
-        state[cur] = res                        // 结果写入 state，供 {{cur}} 引用
-        cur = d.Next(cur, cond)                 // 沿边找下一个节点（condition 走 then/else）
-    }
-    return &ExecResult{Status: model.RunStatusSucceeded, Output: state}, steps, nil
-}
-```
-
-节点分发：
-
-```go
-switch n.Type {
-case "llm":       return e.runLLM(ctx, n, state)
-case "tool":      return e.runTool(ctx, n, state)
-case "kb":        return e.runKB(ctx, n, state)
-case "condition": ok, err := evalExpr(n.Expr, state); return nil, ok, false, err
-case "parallel":  return e.runParallel(ctx, d, n, state)
-case "human":     return RenderTemplate(n.Prompt, state), false, true, nil  // wait=true
-case "subflow":   return e.runSubflow(ctx, n, state)
-}
-```
+<<< @/examples/reference/backend/internal/workflow/engine.go
 
 模板渲染 <code v-pre>RenderTemplate("你好 {{user}}", state)</code> 就是把 <code v-pre>{{key}}</code> 替换成 state 里的值；LLM 调用的结果格式约定为可访问 `.result`（<code v-pre>{{search.result}}</code>）。
 
@@ -155,18 +122,22 @@ GET  /api/v1/workflows/runs/:id  运行详情（含 steps/state）
 POST /api/v1/workflows/runs/:id/approve   {approved: true/false}
 ```
 
+运行与审批编排的完整实现 `internal/service/workflowsvc.go`（运行创建、state 快照、审批校验、恢复/取消、子流程回调）：
+
+<<< @/examples/reference/backend/internal/service/workflowsvc.go
+
 ## ⑤ 依赖注入：不重复造轮子
 
-工作流节点复用现有组件（`main.go`）：
+工作流节点复用现有组件（`main.go`，完整入口见工程骨架章节）：
 
 ```go
 svcs.Workflow.SetEngine(workflow.New(workflow.Deps{
-    Gateway:      gateway,                     // llm 节点
-    Tools:        executor,                    // tool 节点
-    RAG:          ragEngine,                   // kb 节点
-    ResolveModel: svcs.ResolveModelByAlias,    // alias -> 描述符
-    GetKB:        ...,
-    SubRunner:    svcs.Workflow.SubflowRunner(),
+	Gateway:      gateway,
+	Tools:        executor,
+	RAG:          ragEngine,
+	ResolveModel: svcs.ResolveModelByAlias,
+	GetKB:        svcs.Workflow.GetWorkflowLookup(),
+	SubRunner:    svcs.Workflow.SubflowRunner(),
 }))
 ```
 
@@ -188,5 +159,40 @@ svcs.Workflow.SetEngine(workflow.New(workflow.Deps{
 | LLM 节点报模型不存在 | 模型别名写错 | 用管理后台里存在的 chat 模型别名 |
 | 审批后没有继续 | run 不是 waiting 状态 / 非创建者审批 | 检查 run 状态和用户权限 |
 | `condition` 表达式报错 | expr 语法/变量名错误 | 用简单表达式先测试，如 `approved == true` |
+
+## 本章完整可运行代码
+
+完整示例位于 `docs/examples/go/ch12-workflow/`，使用与真实源码一致的 `nodes` / `edges` DSL（`tool`、`condition`、`human` 节点），包含 YAML 解析与静态校验、条件分支、人工审批暂停/恢复、循环保护和 context 超时。示例依赖 `github.com/expr-lang/expr` 与 `gopkg.in/yaml.v3`（统一模块已声明；自己建模块时执行 `go get github.com/expr-lang/expr@v1.17.8 gopkg.in/yaml.v3@v3.0.1`）：
+
+```bash
+cd docs/examples/go
+go mod download   # 首次拉代码后执行
+AUTO_APPROVE=1 go run ./ch12-workflow
+```
+
+预期输出：
+
+```text
+== node collect ==
+collect: 收集到 3 条日报记录（topic=Go Agent 教学）
+== node check ==
+condition count > 0 => true
+== node approve ==
+waiting approval at node approve
+approval auto-approved by AUTO_APPROVE=1
+== node publish ==
+publish: 已发布 3 条记录
+workflow finished: daily-report
+```
+
+不设置 `AUTO_APPROVE=1` 时会在审批节点等待输入 `y/n`。
+
+### `workflow.yaml`
+
+<<< @/examples/go/ch12-workflow/workflow.yaml
+
+### `main.go`
+
+<<< @/examples/go/ch12-workflow/main.go
 
 下一章接入外部生态：[MCP 与 A2A](/guide/mcp-a2a)。

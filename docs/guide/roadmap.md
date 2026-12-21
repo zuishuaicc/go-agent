@@ -103,8 +103,42 @@ cmd/server/main.go              ← 先看总装顺序（最重要）
 ## 这套文档的约定
 
 - 路径默认相对于仓库根目录 `nexus-agent/`；
-- 标注 `文件：backend/xxx.go` 的代码块来自真实源码，可按需简化；
-- 代码里的 `// ...` 表示省略不重要的重复代码，初学时先复制完整版（见对应源码文件），理解后再自己删减；
+- 通过 `<<< @/examples/reference/...` 引入的代码块是仓库真实源码全文（模块路径统一为示例模块 `github.com/zuishuaicc/go-agent`）；各章明确标注「节选 / 核心片段」的代码块用于对照说明，完整文件会同时给出；
+- 每章末尾都有「本章完整可运行代码」，独立示例位于 `docs/examples/`，不依赖未展示的隐藏代码；
 - 命令块可直接复制到终端执行。
+
+## 完整示例索引
+
+本章是路线图，没有单独的业务代码；从下一章开始，每章末尾都有「本章完整可运行代码」。所有完整示例统一放在 `docs/examples/`：执行示例前先安装对应依赖（进入模块目录执行；不是每次都要重新装）：
+
+```bash
+# Go 示例（ch03 ~ ch14 共用 docs/examples/go/go.mod）
+cd docs/examples/go
+go mod download
+
+# 前端示例（或完整 frontend/）
+cd ../frontend
+pnpm install
+```
+
+| 章节 | 完整示例位置 | 依赖安装 + 运行方式 |
+|---|---|---|
+| 环境搭建 | `docs/examples/ch02-env/` | Docker 拉取镜像；`docker compose --profile core up -d` |
+| Go 零基础 | `docs/examples/go/ch03-go-basics/` | 仅标准库；`go run ./ch03-go-basics` |
+| 工程骨架 | `docs/examples/go/ch04-skeleton/` | Hertz/Viper/Zap（已在 go.mod）；`go run ./ch04-skeleton` |
+| 数据层 | `docs/examples/go/ch05-database/` | GORM + PostgreSQL（已在 go.mod）且容器启动；`go run ./ch05-database` |
+| 认证安全 | `docs/examples/go/ch06-auth/` | Hertz + JWT + crypto（已在 go.mod）；`go run ./ch06-auth` |
+| LLM 网关 | `docs/examples/go/ch07-llm/` | 仅标准库；`go run ./ch07-llm` |
+| 工具系统 | `docs/examples/go/ch08-tools/` | expr-lang（已在 go.mod）；`go run ./ch08-tools` |
+| ReAct Agent | `docs/examples/go/ch09-agent/` | 仅标准库；`go run ./ch09-agent` |
+| RAG | `docs/examples/go/ch10-rag/` | 仅标准库；`go run ./ch10-rag` |
+| 记忆 | `docs/examples/go/ch11-memory/` | 仅标准库；`go run ./ch11-memory` |
+| 工作流 | `docs/examples/go/ch12-workflow/` | expr-lang + yaml.v3（已在 go.mod）；`AUTO_APPROVE=1 go run ./ch12-workflow` |
+| MCP/A2A | `docs/examples/go/ch13-mcp-a2a/` | 仅标准库；`go run ./ch13-mcp-a2a` |
+| 异步与可观测 | `docs/examples/go/ch14-async-observability/` | Zap（已在 go.mod）；`go run ./ch14-async-observability` |
+| 前端 | `docs/examples/frontend/` | `pnpm install && pnpm run dev` |
+| 部署 | `docs/examples/deploy/` | 后端 `go mod download`；见该章命令 |
+
+除 `ch05-database` 需要项目 Docker Compose 启动的 PostgreSQL 容器、`ch04-skeleton`/`ch06-auth`/`ch13-mcp-a2a` 是常驻 HTTP 服务外，其余 Go 示例都可以直接 `go run` 看到输出。`ch04`~`ch14` 共用 `docs/examples/go/go.mod`，**只需在第一次执行一次 `cd docs/examples/go && go mod download`**；如果自行新增 import 报缺包，再执行 `go mod tidy`（只补第三方依赖，不补项目内部源码）。详细依赖说明见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。
 
 准备好了就进入下一章：[环境搭建与首次跑通](/guide/env)。
