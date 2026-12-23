@@ -397,4 +397,10 @@ divide result=0 err=recovered: runtime error: integer divide by zero
 rect area=6.0
 ```
 
+## 本章验收
+
+- [ ] `cd docs/examples/go && go mod download && go run ./ch03-go-basics` 正常退出，输出与上面一致；
+- [ ] 能用自己的话解释：`:=` 短声明、结构体 tag、多返回值错误处理、接口方法集、`&`/`*` 指针、goroutine + channel + `context`、`defer` 与 `recover`；
+- [ ] 完成上面的「小练习」3 道题（`Sum` 变参、生产者/消费者与关闭 channel、`Shape` 接口多态），每一题都能独立 `go run` 验证。
+
 准备好后进入第一阶段：[工程骨架](/guide/skeleton)。

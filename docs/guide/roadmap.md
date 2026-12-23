@@ -98,13 +98,14 @@ cmd/server/main.go              ← 先看总装顺序（最重要）
 ## 关于费用
 
 - 用 DeepSeek 等云端 API：学习阶段通常几元到十几元；
-- 想零费用：启动 Ollama 本地模型（要求电脑内存 8GB+，速度慢但能跑通）；详细见[环境搭建](/guide/env#⑤-配置模型)。
+- 想零费用：启动 Ollama 本地模型（要求电脑内存 8GB+，速度慢但能跑通）；详细见[环境搭建](/guide/env#_5-配置模型)。
 
 ## 这套文档的约定
 
 - 路径默认相对于仓库根目录 `nexus-agent/`；
 - 通过 `<<< @/examples/reference/...` 引入的代码块是仓库真实源码全文（模块路径统一为示例模块 `github.com/zuishuaicc/go-agent`）；各章明确标注「节选 / 核心片段」的代码块用于对照说明，完整文件会同时给出；
 - 每章末尾都有「本章完整可运行代码」，独立示例位于 `docs/examples/`，不依赖未展示的隐藏代码；
+- 想一边写一边调试，按[渐进式开发与调试路线](/guide/incremental) 使用「单功能独立调试 + 完整后端渐进改造」两条轨道；
 - 命令块可直接复制到终端执行。
 
 ## 完整示例索引
@@ -116,14 +117,18 @@ cmd/server/main.go              ← 先看总装顺序（最重要）
 cd docs/examples/go
 go mod download
 
-# 前端示例（或完整 frontend/）
-cd ../frontend
+# 前端独立教学示例（在仓库根目录执行）
+cd docs/examples/frontend
+pnpm install
+
+# 完整前端项目（在仓库根目录执行）
+cd frontend
 pnpm install
 ```
 
 | 章节 | 完整示例位置 | 依赖安装 + 运行方式 |
 |---|---|---|
-| 环境搭建 | `docs/examples/ch02-env/` | Docker 拉取镜像；`docker compose --profile core up -d` |
+| 环境搭建 | `docs/examples/ch02-env/` | `cd docs/examples/ch02-env && docker compose --profile core up -d` |
 | Go 零基础 | `docs/examples/go/ch03-go-basics/` | 仅标准库；`go run ./ch03-go-basics` |
 | 工程骨架 | `docs/examples/go/ch04-skeleton/` | Hertz/Viper/Zap（已在 go.mod）；`go run ./ch04-skeleton` |
 | 数据层 | `docs/examples/go/ch05-database/` | GORM + PostgreSQL（已在 go.mod）且容器启动；`go run ./ch05-database` |
@@ -138,6 +143,8 @@ pnpm install
 | 异步与可观测 | `docs/examples/go/ch14-async-observability/` | Zap（已在 go.mod）；`go run ./ch14-async-observability` |
 | 前端 | `docs/examples/frontend/` | `pnpm install && pnpm run dev` |
 | 部署 | `docs/examples/deploy/` | 后端 `go mod download`；见该章命令 |
+
+> 章节里的「完整示例」是便于单章运行的教学小项目；如果你要复制**完整后端**（`backend/` 下所有文件），全部源码已经按目录收录在[完整后端源码（可直接复制）](/appendix/source)，不需要去源码仓库里找文件。
 
 除 `ch05-database` 需要项目 Docker Compose 启动的 PostgreSQL 容器、`ch04-skeleton`/`ch06-auth`/`ch13-mcp-a2a` 是常驻 HTTP 服务外，其余 Go 示例都可以直接 `go run` 看到输出。`ch04`~`ch14` 共用 `docs/examples/go/go.mod`，**只需在第一次执行一次 `cd docs/examples/go && go mod download`**；如果自行新增 import 报缺包，再执行 `go mod tidy`（只补第三方依赖，不补项目内部源码）。详细依赖说明见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。
 

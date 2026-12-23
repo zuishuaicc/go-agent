@@ -23,11 +23,15 @@
 
 完整 `internal/service/auth.go`：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/redis/go-redis/v9`（`v9.22.0`）、`golang.org/x/crypto`（`v0.55.0`）、`gorm.io/gorm`（`v1.30.0`）。自己新建模块时，先执行 `go get github.com/redis/go-redis/v9@v9.22.0 golang.org/x/crypto@v0.55.0 gorm.io/gorm@v1.30.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/service/auth.go
 
 ## ③ 签发与校验 JWT
 
 `internal/security/jwt.go` 完整实现（包含 `Generate`、`Parse`、随机 `jti`、issuer 区分与过期处理）：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/golang-jwt/jwt/v5`（`v5.3.1`）。自己新建模块时，先执行 `go get github.com/golang-jwt/jwt/v5@v5.3.1` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/security/jwt.go
 
@@ -65,19 +69,25 @@ return 1
 
 登出只需 `DEL` 该用户的白名单 key，所有 refresh token 一起失效。
 
-> 前端因此要做"刷新单飞"：多个请求同时 401，只允许一个去 refresh，其余等结果，否则后发的会把先到的换掉（见[前端章节](/guide/frontend#③-http-请求层401-自动刷新)）。
+> 前端因此要做"刷新单飞"：多个请求同时 401，只允许一个去 refresh，其余等结果，否则后发的会把先到的换掉（见[前端章节](/guide/frontend#_3-http-请求层与-401-自动刷新)）。
 
 ## ⑤ 中间件：Auth 与 AdminOnly
 
 `internal/api/middleware.go` 完整源码（包含 CORS、Recovery、访问日志、Tracing、Auth、AdminOnly 以及错误包络常量）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`go.opentelemetry.io/otel`（`v1.46.0`）、`go.opentelemetry.io/otel/trace`（`v1.46.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 go.opentelemetry.io/otel@v1.46.0 go.opentelemetry.io/otel/trace@v1.46.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/api/middleware.go
 
 Handler 里取当前用户 ID、判断管理员的辅助函数在 `internal/api/handler.go`，完整源码：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/api/handler.go
 
 认证组与用户/管理组路由注册在 `internal/api/router.go`，完整源码：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`github.com/prometheus/client_golang`（`v1.24.1`）、`github.com/prometheus/common`（`v0.71.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 github.com/prometheus/client_golang@v1.24.1 github.com/prometheus/common@v0.71.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/api/router.go
 
@@ -99,11 +109,13 @@ Handler 里取当前用户 ID、判断管理员的辅助函数在 `internal/api/
 
 ## ⑧ 本章验收
 
+> 以下验收基于**完整后端**（`backend/` 已补全、依赖已安装、容器与 `make migrate` 已完成；若用独立示例，见本章末尾的 `ch06-auth`）。把示例密码换成你 `make migrate` 时设置的 `NX_SEED_ADMIN_PASSWORD`。
+
 ```bash
 # 1. 登录拿 token
 curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"NexusAgent@2026!"}'
+  -d '{"username":"admin","password":"你的密码"}'
 
 # 2. 带 token 访问受保护接口
 curl -s http://localhost:8080/api/v1/me -H "Authorization: Bearer <access_token>"
@@ -123,7 +135,7 @@ curl -s -X POST http://localhost:8080/api/v1/auth/refresh \
 |---|---|
 | 刷新接口 401 | refresh token 过期、已被使用过（一次性轮换）或已登出 |
 | 密码一直提示错误 | 长度必须在 12~72 字节；或旧库里的老密码哈希格式不兼容 |
-| 改了 `NX_SECRET_KEY` 后模型调用报解密失败 | 之前加密的 API Key 解不开了，需要回管理后台重新填写 |
+| 改了 `NX_SECRET_KEY` 后模型调用报解密失败 | 之前加密的 API Key 解不开了，需要回「模型管理」重新填写 |
 | 前端刷新偶尔被踢出 | 并发 refresh 没做单飞；后端 refresh 是一次性原子轮换 |
 
 ## 本章完整可运行代码
@@ -183,6 +195,8 @@ curl -s http://127.0.0.1:8081/api/v1/me
 ```
 
 完整 `main.go`：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`github.com/golang-jwt/jwt/v5`（`v5.3.1`）、`golang.org/x/crypto`（`v0.55.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 github.com/golang-jwt/jwt/v5@v5.3.1 golang.org/x/crypto@v0.55.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/go/ch06-auth/main.go
 

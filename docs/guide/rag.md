@@ -43,6 +43,8 @@
 
 完整 `internal/service/kbsvc.go`（上传校验、MinIO 对象键、落库、投递 Redis Stream，以及知识库 CRUD 与检索测试）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/minio/minio-go/v7`（`v7.3.0`）。自己新建模块时，先执行 `go get github.com/minio/minio-go/v7@v7.3.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/service/kbsvc.go
 
 为什么传输文件后是异步解析？PDF 解析和向量化可能几十秒，同步等会让 HTTP 请求超时；异步后接口立刻返回 `pending`，前端轮询文档状态即可。**记得另开终端跑 `make run-worker`**，否则文档永远停在 `pending`。
@@ -59,6 +61,8 @@
 
 完整 `internal/rag/loader/loader.go`：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/dslipak/pdf`（`v0.0.2`）。自己新建模块时，先执行 `go get github.com/dslipak/pdf@v0.0.2` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/rag/loader/loader.go
 
 完整 `internal/rag/splitter/splitter.go`（按标题分段、按分隔符优先级递归切块、块间保留 overlap）：
@@ -73,9 +77,13 @@
 
 Milvus 是 schema-first："插入不会自动建集合"。`EnsureCollection` 幂等执行：不存在就建集合 schema（`id / doc_id / seq / page / content / dense` 向量列）→ 建 HNSW 索引 → Load。集合分为知识库集合 `kb_{id}` 和长期记忆集合 `memories`（字段略有不同）。完整 Milvus 实现 `internal/vector/milvus_store.go`：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/milvus-io/milvus-sdk-go/v2`（`v2.4.2`）。自己新建模块时，先执行 `go get github.com/milvus-io/milvus-sdk-go/v2@v2.4.2` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/vector/milvus_store.go
 
 写入与检索流程都在 `internal/rag/engine/engine.go`。完整源码：
+
+> **依赖安装**：本文件导入了第三方包 `gorm.io/datatypes`（`v1.2.7`）。自己新建模块时，先执行 `go get gorm.io/datatypes@v1.2.7` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/rag/engine/engine.go
 
@@ -109,6 +117,8 @@ score(d) = Σ  1 / (k + rank_i(d))      k 默认 60，rank 从 1 开始
 
 只跟"名次"有关，不关心两路原始分数一个 0.8 一个 12.5 不可比的问题。完整 `internal/rag/engine/fusion.go`：
 
+> **依赖安装**：本文件导入了第三方包 `gorm.io/datatypes`（`v1.2.7`）。自己新建模块时，先执行 `go get gorm.io/datatypes@v1.2.7` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/rag/engine/fusion.go
 
 > 小坑（源码注释专门提醒）：若启用 rerank，阈值过滤用的是 rerank 分数（0~1）；未启用时分数是 RRF 分（约 0.01~0.03），所以阈值过滤只在 rerank 生效时应用，否则会误杀全部结果。
@@ -122,7 +132,9 @@ score(d) = Σ  1 / (k + rank_i(d))      k 默认 60，rank 从 1 开始
 
 ## ⑧ 检索测试台与验收
 
-1. 确认已配置好 embedding 模型（别名 `bge-m3`，1024 维）并启动 Worker；
+> 以下验收基于**完整后端** + 前端 + Worker（`backend/` 已补全、`make compose-core` 与 `make migrate` 已完成，并已配置对话模型和 embedding 模型；若只跑独立示例，见本章末尾的 `ch10-rag`）。
+
+1. 确认已配置好 embedding 模型（别名 `bge-m3`，1024 维；DeepSeek 不支持 embedding，可用 Ollama 或 SiliconFlow）并启动 Worker（`cd backend && make run-worker`）；
 2. 前端进入「知识库」→ 新建知识库 → 上传一个 txt/md/pdf；
 3. 文档状态从 pending 变为 ready，查看分块列表；
 4. 在检索测试台输入问题，能看到命中的分块、页码、分数；
@@ -135,7 +147,7 @@ score(d) = Σ  1 / (k + rank_i(d))      k 默认 60，rank 从 1 开始
 | 文档一直 `pending` | Worker 没启动，或 Redis Stream 没被消费 | `make run-worker` |
 | 文档 `failed` | 解析失败/embedding 调用失败，看 `documents.error` | 检查文件是否加密 PDF、embedding 模型和 Key |
 | 检索不到 | embedding 维度与 `milvus.dim` 不一致；或未 ready | 重建知识库/集合；确认模型维度 1024 |
-| 建知识库报"未找到可用的向量化模型配置" | 没有 embedding 类型模型 | 管理后台新增 `bge-m3` embedding 模型 |
+| 建知识库报"未找到可用的向量化模型配置" | 没有 embedding 类型模型 | 左侧导航「模型管理」新增 `bge-m3` embedding 模型 |
 | 中文关键词检索差 | 教学版用 bigram 分词 | 可演进为 jieba 等分词器 |
 | MinIO 上传失败 | bucket 权限/凭据 | 核对 `configs/config.yaml` 与 compose 中 minioadmin |
 

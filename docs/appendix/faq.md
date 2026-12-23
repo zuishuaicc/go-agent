@@ -18,7 +18,7 @@ Docker Hub 上的 `minio/minio` 仓库已不可用。本仓库的 `backend/deplo
 4. 镜像加速写在 `~/.config/containers/registries.conf`，不是 Docker 的 daemon.json；
 5. Linux SELinux 下挂载卷可能加 `:z`。
 
-完整步骤见 [联调、测试与上线 → Podman 适配](/guide/deploy#⑤-podman-适配)。
+完整步骤见 [联调、测试与上线 → Podman 适配](/guide/deploy#_5-podman-适配)。
 
 ### Q3：`docker compose` 里的容器分组怎么回事？为什么有些容器没起来？
 
@@ -32,28 +32,31 @@ compose 文件顶部的 `name: nexus-agent` 把整个栈归到 Docker Desktop �
 
 ### Q4：首次启动后端报错 `relation "model_configs" does not exist`？
 
-数据库还没建表。执行：
+数据库还没建表。执行（密码换成你自己的，至少 16 位）：
 
 ```bash
 cd backend
-NX_SEED_ADMIN_PASSWORD='NexusAgent@2026!' make migrate
+NX_SEED_ADMIN_PASSWORD='你的至少16位密码' make migrate
 ```
 
-（密码至少 16 位；如果你想留空，不传环境变量时迁移会随机生成并打印一次。项目登录要求密码 12~72 字节，建议至少 12 位。）
+（如果不想自己设密码，不传环境变量时迁移会随机生成并打印一次。项目登录要求密码 12~72 字节，建议至少 16 位。）
 
 ### Q5：初始管理员账号密码是什么？
 
-账号固定是 `admin`，密码是你在执行 `make migrate` 时通过 `NX_SEED_ADMIN_PASSWORD` 指定的值（本机之前已设置为 `NexusAgent@2026!`）。旧版本默认密码 `admin123` 在重新迁移时会被自动轮换；如果忘了，可以清空/重建 users 表业务数据后重新迁移（注意会丢失该表数据），或直接注册一个新用户再手动改 `role='admin'`。
+账号固定是 `admin`，密码是你在执行 `make migrate` 时通过 `NX_SEED_ADMIN_PASSWORD` 指定的值（文档命令里的密码都是占位符，实际以你迁移时设置的为准）。旧版本默认密码 `admin123` 在重新迁移时会被自动轮换。当前版本没有自助修改密码接口；如果忘了密码，可以清空/重建 `users` 表业务数据后重新迁移（注意会丢失该表数据，且可能受其他表外键/关联影响），或直接注册一个新用户再手动把 `role` 改为 `admin`。
 
 ### Q6：启动顺序是什么？
 
+> 前提：`backend/` 是完整后端源码（缺文件先按[完整后端源码（可直接复制）](/appendix/source) 补齐）。
+
 ```text
-0. cd backend && go mod download；cd frontend && pnpm install
-1. make compose-core（容器）
-2. make migrate（建表 + 管理员）
-3. make run（后端 :8080）
-4. make run-worker（Worker，处理文档上传）
-5. cd frontend && pnpm run dev（:5173）
+0. cd backend && go mod download
+   cd frontend && pnpm install
+1. cd backend && make compose-core    （容器：PG/Redis/MinIO/Milvus/etcd）
+2. cd backend && make migrate         （建表 + 管理员）
+3. cd backend && make run             （后端 :8080）
+4. cd backend && make run-worker      （Worker，处理文档上传）
+5. cd frontend && pnpm run dev        （:5173）
 ```
 
 后端/Worker 启动时会连 PG、Redis、Milvus（Worker 还需 MinIO），所以必须等容器就绪；未迁移则启动即报错。
@@ -75,7 +78,7 @@ lsof -ti:8082 | xargs kill
 
 ### Q8：日志报「默认模型 "deepseek-chat" 未配置」，对话失败？
 
-数据库只预置了模型供应商（`model_providers`），**没有预置模型配置**（`model_configs`）。登录前端 →「管理后台 → 模型管理」：
+数据库只预置了模型供应商（`model_providers`），**没有预置模型配置**（`model_configs`）。登录前端后进入左侧导航「模型管理」：
 
 1. 编辑 DeepSeek 供应商，填入 API Key；
 2. 在模型配置新增一条：供应商 DeepSeek、类型 `chat`、上游模型名 `deepseek-chat`、别名 `deepseek-chat`、设为默认；
@@ -89,12 +92,13 @@ lsof -ti:8082 | xargs kill
 
 ```bash
 cd backend
-make compose-up                         # 启动 full profile（含 ollama）
+docker compose -f deployments/docker-compose.yaml --profile full up -d   # 在 core 基础上加 ollama(:11434) 和 searxng(:8081)
+# 也可用 make compose-up：它相当于 --profile full --profile obs（会连同观测栈一起启动）
 docker exec -it nexus-agent-ollama-1 ollama pull qwen2.5:3b
 docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 ```
 
-然后在管理后台给 `ollama` 供应商添加 chat 模型（上游名 `qwen2.5:3b`）和 embedding 模型（上游名 `bge-m3`、别名 `bge-m3`）。预置的 ollama 供应商 `base_url` 为 `http://127.0.0.1:11434/v1`（因为后端跑在宿主机，Ollama 端口映射到了宿主机 11434）。若后端也跑在容器里，需要把 base_url 改为容器可达地址。本地模型生成速度较慢且工具调用能力弱于云端模型，属正常现象。
+然后在左侧导航「模型管理」给 `ollama` 供应商添加 chat 模型（上游名 `qwen2.5:3b`、别名建议 `deepseek-chat` 以匹配默认对话别名）和 embedding 模型（上游名 `bge-m3`、别名 `bge-m3`）。预置的 ollama 供应商 `base_url` 为 `http://127.0.0.1:11434/v1`（因为后端跑在宿主机，Ollama 端口映射到了宿主机 11434）。若后端也跑在容器里，需要把 base_url 改为容器可达地址。`configs/config.yaml` 的 `llm.local` 目前是预留字段，不会自动切换模型。本地模型生成速度较慢且工具调用能力弱于云端模型，属正常现象。
 
 ### Q10：对话一直是空白 / 一次性输出 / 报「连接中断」？
 
@@ -113,12 +117,12 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 
 - Access Token 默认 15 分钟，Refresh Token 168 小时；前端会在 401 时用 refresh 自动续期并单飞。
 - 如果你改了 `jwt.access_ttl` 太短或客户端并发刷新没单飞，会导致 refresh 一次性轮换互相挤掉。
-- 确认两个 Token 使用 `nx.refresh` 键、请求层已调用 `refreshOnce()`。
+- 前端只在内存里保存 Access Token，Refresh Token 存在 localStorage 的 `nx.refresh` 键；请求层通过 `refreshOnce()` 单飞刷新，启动时恢复会话依赖 `bootstrapPromise`。
 - 后端使用的签名密钥（`NX_JWT__SECRET`）如果变更，此前签发的所有 token 立刻失效，需要重新登录。
 
 ### Q13：改了 `secret_key` 后所有模型调用提示解密失败？
 
-模型供应商的 API Key 用 `secret_key` 加密存在数据库里。更换主密钥后旧密文解不开，需要到管理后台重新填写 API Key。
+模型供应商的 API Key 用 `secret_key` 加密存在数据库里。更换主密钥后旧密文解不开，需要到「模型管理」重新填写 API Key。
 
 ## 三、知识库与记忆
 
@@ -137,7 +141,7 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 
 ### Q16：建知识库报「未找到可用的向量化模型配置」？
 
-缺少 `type=embedding` 的模型配置。到管理后台新增一个 embedding 模型，别名 `bge-m3`，确保向量维度与 `configs/config.yaml` 中 `milvus.dim: 1024` 一致。若你用的 embedding 模型不是 1024 维（例如 768 维），要么换模型，要么改 `milvus.dim` 并重建知识库（已有集合 schema 维度不会自动变，需删除后重建）。
+缺少 `type=embedding` 的模型配置。到左侧导航「模型管理」新增一个 embedding 模型，别名 `bge-m3`，确保向量维度与 `configs/config.yaml` 中 `milvus.dim: 1024` 一致。DeepSeek 没有 `/embeddings` 接口，请使用 Ollama（`bge-m3`）或 SiliconFlow 等支持 embedding 的供应商。若你用的 embedding 模型不是 1024 维（例如 768 维），要么换模型，要么改 `milvus.dim` 并重建知识库（已有集合 schema 维度不会自动变，需删除后重建）。
 
 ### Q17：检索测试台有结果，但对话里不引用文档？
 
@@ -149,7 +153,7 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 ### Q18：长期记忆不生效？
 
 - 默认助手不启用长期记忆；需要在 Agent 配置里开启 `memory_long_enabled`；
-- 抽取默认每 6 条消息触发一次，也可以到「记忆」页点手动抽取；
+- 抽取默认每 6 条消息触发一次，也可以到「记忆」页点「手动抽取」并填写会话 `session_id`；
 - 需要 embedding 模型可用，否则抽取/召回静默降级；
 - `memories` 集合初始化失败时日志会有警告，检查 Milvus 是否正常。
 
@@ -166,8 +170,8 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 ### Q21：MCP 同步工具失败？
 
 - 本项目的 MCP 客户端只支持 **Streamable HTTP** 传输，不支持 stdio 启动子进程；本地 stdio MCP Server 需要先转成 HTTP 服务；
-- 确认 URL 从宿主机和后端都能访问，鉴权 headers 是合法 JSON；
-- `MCP_SERVER_URL` 如果写 `localhost`，当后端在容器里时 `localhost` 指向容器自己，需要改成宿主机地址。
+- 确认 URL 从宿主机和后端都能访问，鉴权 headers 是合法 JSON；MCP 服务地址在左侧导航「集成中心」逐个添加（没有 `MCP_SERVER_URL` 环境变量）；
+- 如果填 `localhost`，当后端在容器里时 `localhost` 指向容器自己，需要改成宿主机地址。
 
 ### Q22：A2A 端口 8082 没起来？
 
@@ -177,7 +181,7 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 
 ### Q23：Jaeger 里看不到链路？
 
-1. 启动 obs profile：`docker compose -f deployments/docker-compose.yaml --profile obs up -d`；
+1. 启动 obs profile：`cd backend && docker compose -f deployments/docker-compose.yaml --profile obs up -d`；
 2. 确认 `config.yaml` 的 `observability.otel_enabled: true` 且 `otel_endpoint: http://127.0.0.1:4318`；
 3. 打开 `http://localhost:16686`，Service 选 `nexus-agent`；
 4. 如果链路耗时异常短，检查 SSE 的根 span 是否被 Handler 提前结束（应使用 `TakeRootSpan` 由写流协程结束）。
@@ -188,7 +192,7 @@ docker exec -it nexus-agent-ollama-1 ollama pull bge-m3
 
 ### Q25：Grafana 账号是什么？
 
-`http://localhost:3004`，`admin / admin`（首次登录可能要求改密码）。数据源已通过 provisioning 配好指向 Prometheus，直接建 Dashboard 查询即可。
+`http://localhost:3004`，账号 `admin`，密码 `admin`（由 compose 中的 `GF_SECURITY_ADMIN_PASSWORD` 设置；如果修改了该环境变量，以修改后的值为准，生产部署请务必修改）。数据源已通过 provisioning 配好指向 Prometheus，直接建 Dashboard 查询即可。
 
 ## 六、前端与部署
 
@@ -247,15 +251,15 @@ go get github.com/prometheus/client_golang/prometheus
 go get github.com/prometheus/common/expfmt
 ```
 
-`go get` 只解决第三方模块；如果报的是项目自己的包（如 `github.com/zuishuaicc/go-agent/internal/security`）找不到，说明 `backend/internal/security/` 源码目录没复制完整，需要先把本地源码补齐。详细依赖清单和每章对应关系见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。
+`go get` 只解决第三方模块；如果报的是项目自己的包（如 `github.com/zuishuaicc/go-agent/internal/security`）找不到，说明 `backend/internal/security/` 源码目录没复制完整，需要先把本地源码补齐。完整后端的全部文件已收录在[完整后端源码（可直接复制）](/appendix/source)，直接照那一页复制到 `backend/` 即可；详细依赖清单和每章对应关系见[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。
 
 ### Q33：IDE 报 `No packages found for open file .../router.go. (go list)`？
 
 意思是 gopls 运行 `go list` 加载该包失败，并不一定是 `router.go` 语法错误。常见原因：
 
 1. 依赖没下载完整或 `go.mod` 需要整理：在模块目录运行 `go mod tidy`；
-2. 缺少项目内部包目录（如 `internal/security`、`internal/service`）导致当前包无法加载：从完整 `backend/` 补齐，或直接运行 `docs/examples/go` 的完整示例；
-3. 打开的是文档的 `reference/` 源码副本或零散复制出来的半成品目录：它们不是可独立编译的模块。
+2. 缺少项目内部包目录（如 `internal/security`、`internal/service`）导致当前包无法加载：按[完整后端源码（可直接复制）](/appendix/source) 补齐全部文件，或直接运行 `docs/examples/go` 的完整示例；
+3. 只复制了零散几个文件：`internal/` 是一个整体，只复制 `internal/api` 不够，需要按附录完整复制。
 
 在模块目录执行下面两条命令可以定位真正错误：
 

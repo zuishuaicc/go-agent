@@ -39,7 +39,7 @@
 ```go
 reg := tool.NewRegistry()
 tool.RegisterSimple(reg)                                       // calculator, datetime
-tool.RegisterWeb(reg, tool.SearchConfig{SearxngURL: cfg.Search.SearxngURL}) // web_search, http_client
+tool.RegisterWeb(reg, tool.SearchConfig{SearxngURL: cfg.Search.SearxngURL}) // web_search, http_client；未配置 DomainWhitelist 时 http_client 会拒绝所有域名
 tool.RegisterFiles(reg, tool.FileOpsConfig{BaseDir: "./data/files", MaxSize: 10 << 20})
 tool.RegisterDBQuery(reg, db)                                  // db_query
 // code_exec 仅在 sandbox.enabled=true 时注册
@@ -53,7 +53,7 @@ tool.RegisterDBQuery(reg, db)                                  // db_query
 | `calculator` | 四则运算表达式 | 否 | 用 `expr` 库编译求值，不用危险的 `eval` |
 | `datetime` | 当前时间/加减天数/日期差 | 否 | 支持时区 |
 | `web_search` | 联网搜索 | 否 | 调用 SearXNG（需要 full profile） |
-| `http_client` | GET 请求 | 否 | 只允许白名单域名 |
+| `http_client` | GET 请求 | 否 | 只允许白名单域名；默认 `DomainWhitelist` 为空，会拒绝所有地址，需在注册时显式配置允许的域名 |
 | `code_exec` | 执行 Python/Go/Shell 代码 | **是** | Docker 沙箱 + 无网络 + 资源限制 + 审计 |
 | `file_ops` | 读/写会话文件 | **是** | 限制在授权目录内 |
 | `db_query` | 只读 SQL 查询 | **是** | 只允许 SELECT，防注入 |
@@ -66,6 +66,8 @@ tool.RegisterDBQuery(reg, db)                                  // db_query
 ## ③ 写一个最简单的工具：calculator
 
 完整实现 `internal/tool/builtin_simple.go`（`RegisterSimple`、`runCalculator`、`runDatetime`）：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/expr-lang/expr`（`v1.17.8`）。自己新建模块时，先执行 `go get github.com/expr-lang/expr@v1.17.8` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/tool/builtin_simple.go
 
@@ -99,6 +101,8 @@ type ToolResult struct {
 
 `Invoke` 是一条完整的安全管道：超时控制 → panic recover → 查注册表 → 解析 argsJSON → 执行 handler → 按成功/超时/错误包装成 `ToolResult`，并把错误结构化回传模型。完整 `internal/tool/executor_impl.go`：
 
+> **依赖安装**：本文件导入了第三方包 `go.opentelemetry.io/otel`（`v1.46.0`）。自己新建模块时，先执行 `go get go.opentelemetry.io/otel@v1.46.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/tool/executor_impl.go
 
 **最重要的设计原则**：工具出错时不要抛异常终止 Agent，而是把错误结构化地返回给模型（`{"error": "..."}`），这样模型能自我修正——比如参数写错了看到报错后重试一次。
@@ -109,10 +113,12 @@ type ToolResult struct {
 
 - **Agent 层**把危险工具集合放进 `RunInput.DangerousTools`，前端可提示，工作流层可做人工审批（HITL）；
 - `db_query` 只用只读连接/校验，拒绝非 SELECT、禁止分号多语句；
-- `http_client` 校验 URL 域名白名单；
+- `http_client` 校验 URL 域名白名单；当前 `main.go` 注册时未传 `DomainWhitelist`，默认配置下所有请求都会被拒绝，需要使用时可把允许的域名加入 `tool.SearchConfig.DomainWhitelist`；
 - `code_exec` 走 `internal/tool/sandbox.go`：用 Docker SDK 创建一次性容器，`NetworkMode: "none"`（无网络）、内存 512MB、1 CPU、最多 64 个进程（防 fork 炸弹）、超时强杀，并且**只存代码的 sha256 哈希**到 `sandbox_executions` 表，不存代码原文。
 
 完整 `internal/tool/sandbox.go`：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/docker/docker`（`v28.5.2+incompatible`）。自己新建模块时，先执行 `go get github.com/docker/docker@v28.5.2+incompatible` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/tool/sandbox.go
 
@@ -153,7 +159,7 @@ type ToolResult struct {
    }
    ```
 2. 在 `RegisterSimple` 中加一行：`r.Register("echo", runEcho)`；
-3. 在数据库 `tools` 表插入定义（或在管理后台工具页添加，如前端支持）：
+3. 在数据库 `tools` 表插入定义（前端没有工具管理页，直接用 SQL/psql 插入）：
    ```sql
    INSERT INTO tools (code, name, type, description, parameters, handler, timeout_ms)
    VALUES ('echo', '回声', 'builtin', '原样返回输入文本',
@@ -163,6 +169,8 @@ type ToolResult struct {
 4. 在 Agent 配置里绑定该工具，然后对话验证模型会调用它。
 
 ## ⑧ 本章验收
+
+> 以下验收基于**完整后端**（`backend/` 已补全、容器与迁移已完成、已配置对话模型；若用独立示例，见本章末尾的 `ch08-tools`）。
 
 - 在对话里对绑定了 `calculator` 的 Agent 说「帮我算 (123+456)*7」，应看到工具调用事件及结果 `4053`（在 SSE 中表现为 `tool_call` → `tool_result` 事件，前端显示决策链）；
 - 看 `GET /api/v1/tools` 返回的列表（登录后）包含 8 个工具。
@@ -214,6 +222,8 @@ not_exist => output={"error":"unknown tool: not_exist"} status=error
 ```
 
 完整 `main.go`：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/expr-lang/expr`（`v1.17.8`）。自己新建模块时，先执行 `go get github.com/expr-lang/expr@v1.17.8` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/go/ch08-tools/main.go
 

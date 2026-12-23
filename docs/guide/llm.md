@@ -61,6 +61,8 @@ data: [DONE]
 
 直接调 Provider 很脆弱：上游限流、网络抖动、某个供应商挂了都会让对话失败。`internal/llm/gateway.go` 统一包了一层保护，完整源码：
 
+> **依赖安装**：本文件导入了第三方包 `go.opentelemetry.io/otel`（`v1.46.0`）、`go.opentelemetry.io/otel/trace`（`v1.46.0`）。自己新建模块时，先执行 `go get go.opentelemetry.io/otel@v1.46.0 go.opentelemetry.io/otel/trace@v1.46.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/llm/gateway.go
 
 调用流程：
@@ -123,7 +125,7 @@ type ModelDescriptor struct {
 
 ### 首次配置步骤（重要）
 
-数据库**没有预置模型配置**，只有预置供应商。首次使用必须去「管理后台 → 模型配置」：
+数据库**没有预置模型配置**，只有预置供应商。首次使用必须去左侧导航「模型管理」（页面上方是「模型供应商」，下方是「模型配置」）：
 
 1. **模型供应商**：编辑 `deepseek`，填入你的 API Key 保存（加密后入库）；
 2. **模型配置**：新增一条类型 `chat` 的模型：
@@ -137,9 +139,13 @@ type ModelDescriptor struct {
 
 别名 `deepseek-chat` / `bge-m3` 是配置里的约定，不要写错。
 
+> `configs/config.yaml` 中的 `llm.local` 目前只是预留字段，源码没有读取它来切换模型；切换供应商/模型请始终通过「模型管理」里的模型配置完成。
+
 ## ⑦ 本章验收
 
-最简单方式：启动后端并配好模型，用管理员登录后调用对话接口，观察流式输出：
+以下验收基于**完整后端**（`backend/` 已补全、依赖已安装、容器与 `make migrate` 已完成，且已在「模型管理」配置好对话模型）。直接验证独立示例见本章末尾的 `ch07-llm`。
+
+用管理员登录后调用对话接口，观察流式输出：
 
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \

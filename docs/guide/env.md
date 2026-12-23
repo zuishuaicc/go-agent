@@ -12,7 +12,7 @@
 | Docker Desktop（或 Podman） | 支持 `docker compose` | `docker --version` | 启动数据库等中间件 |
 | Git | 任意 | `git --version` | 下载代码 |
 
-> 只有 Podman 也可以，需要把 `backend/Makefile` 里的 `docker compose` 换成 `podman compose`，Prometheus 里的 `host.docker.internal` 换成 `host.containers.internal`。详见[联调与上线](/guide/deploy#podman-适配)。
+> 只有 Podman 也可以，需要把 `backend/Makefile` 里的 `docker compose` 换成 `podman compose`，Prometheus 里的 `host.docker.internal` 换成 `host.containers.internal`。详见[联调与上线](/guide/deploy#_5-podman-适配)。
 
 ### 安装 Go 模块依赖
 
@@ -65,6 +65,10 @@ go get github.com/prometheus/common/expfmt
 
 1. `go get` 只能安装**第三方模块**，不能补项目自己的包。例如报 `package github.com/zuishuaicc/go-agent/internal/security: no required module provides package`，通常是 `backend/internal/security/` 源码目录缺失，要先补源码；
 2. 只把 `internal/api/router.go` 等零散文件复制到空模块里是编译不过的，它依赖整个 `internal/` 源码树。想直接跑请使用 `docs/examples/go` 的完整可运行示例，或复制完整的 `backend/`。
+
+> **想从零复制完整后端？** 不需要去源码目录找文件：[完整后端源码（可直接复制）](/appendix/source) 已经把 `backend/` 的全部 104 个 Go 文件、`configs/`、`migrations/`、`deployments/`、`Makefile`、`go.mod`、`go.sum` 按目录列好，逐个复制后执行 `go mod download` 即可编译。
+>
+> **想一边写一边调试？** 不要一次把完整后端全写完：按[渐进式开发与调试路线](/guide/incremental) 先在各章独立示例 `docs/examples/go/chXX` 中写和调，再用完整后端基线逐功能改造。
 
 在执行 `go get` / `go mod tidy` 后，IDE（gopls）如果仍显示 `BrokenImport` 或 `No packages found`，重启一下 Go Language Server 或重开窗口即可。
 
@@ -169,7 +173,8 @@ docker ps
 
 ```bash
 cd backend
-NX_SEED_ADMIN_PASSWORD='NexusAgent@2026!' make migrate
+# 把引号里的值换成你自己的管理员密码（至少 16 位；下文示例用它登录，实际以你设置的为准）
+NX_SEED_ADMIN_PASSWORD='你的至少16位密码' make migrate
 ```
 
 作用：执行 `migrations/*.up.sql` 建表，并创建管理员 `admin`（密码至少 16 位；不设环境变量则随机生成并打印在输出里，只出现一次）。
@@ -183,6 +188,8 @@ docker exec nexus-agent-postgres-1 psql -U nexus -d nexus_agent -c '\dt'
 ```
 
 ## ④ 启动后端与前端
+
+> 开始前确认 `backend/` 是**完整后端**（至少包含 `Makefile`、`cmd/server/main.go`、`cmd/migrate/main.go`、`internal/service/` 等全部文件）。如果 `backend/` 还只有零散文件，先按[完整后端源码（可直接复制）](/appendix/source) 补齐，否则 `make compose-core` / `make migrate` / `make run` 都会失败。
 
 打开两个终端：
 
@@ -227,18 +234,24 @@ make run-worker
 ## ⑤ 配置模型
 
 1. 浏览器打开 `http://localhost:5173`，用 `admin` / 你设置的密码登录。
-2. 进入 **管理后台 → 模型配置**：
-   - 找到预置的 **DeepSeek** 供应商，点击编辑，填入你在 DeepSeek 平台申请的 `API Key`；
-   - 确认已有别名 `deepseek-chat`（对话模型）和 `bge-m3`（向量模型）的模型配置并启用（预置数据里通常已有，若缺则新建）。
+2. 进入左侧导航的 **模型管理** 页面（页面分为「模型供应商」和「模型配置」两个区块）。
+   - 迁移只预置了 6 个**模型供应商**（`deepseek`、`qwen`、`zhipu`、`moonshot`、`doubao`、`ollama`），**没有预置任何模型配置**；
+   - 在「模型供应商」里编辑 **DeepSeek**，填入你在 DeepSeek 平台申请的 `API Key` 并保存；
+   - 在「模型配置」里新增一条对话模型：供应商选 DeepSeek、类型选 `chat`、上游模型名填 `deepseek-chat`、别名填 `deepseek-chat`、勾选「默认」；
+   - 如需使用知识库（RAG）或长期记忆，再新增一条向量模型：类型选 `embedding`、别名必须为 `bge-m3`（维度 1024，与 `configs/config.yaml` 的 `milvus.dim` 一致）。**DeepSeek 没有 `/embeddings` 接口**，需要改用 Ollama，或新增 SiliconFlow 等支持 embedding 的供应商（例如 SiliconFlow 的上游模型名 `BAAI/bge-m3`）。
 
 > **没有 API Key 想零成本学习？**
 > 用本地 Ollama：
 > ```bash
-> cd backend && make compose-up   # 会额外启动 ollama(:11434) 和 searxng(:8081)
+> cd backend
+> docker compose -f deployments/docker-compose.yaml --profile full up -d   # 在 core 基础上加 ollama(:11434) 和 searxng(:8081)
+> # 或者直接用 make compose-up：它等价于 --profile full --profile obs（还会额外启动 Jaeger/Prometheus/Grafana）
 > docker exec -it nexus-agent-ollama-1 ollama pull qwen2.5:3b   # 拉一个对话模型
 > docker exec -it nexus-agent-ollama-1 ollama pull bge-m3       # 拉向量模型
 > ```
-> 然后在管理后台给 `ollama` 供应商配置模型（base_url 已预置为 `http://127.0.0.1:11434/v1`，api_key 留空即可），或者在 `config.yaml` 里把 `llm.local` 改为 `true` 并重启后端。
+> 然后在左侧导航「模型管理」中，用已预置的 `ollama` 供应商（base_url 为 `http://127.0.0.1:11434/v1`，api_key 留空即可）分别新增一条 `chat` 模型（上游名 `qwen2.5:3b`，别名可设为 `deepseek-chat` 或按需选择）和一条 `embedding` 模型（上游名 `bge-m3`，别名 `bge-m3`）。
+>
+> 注意：`configs/config.yaml` 里的 `llm.local` 字段目前只是预留配置，源码中尚未实现「自动切换本地模型」，不要依赖它；请在模型管理中通过供应商与模型配置来切换。
 
 3. 回到 **对话页** 发一句「你好」，应看到：
    - 文字逐字流式出现；
@@ -257,7 +270,7 @@ curl -s -X POST http://localhost:8080/api/v1/auth/login \
 
 - [ ] 浏览器登录成功
 - [ ] 对话页能流式回复
-- [ ] 管理后台能看到模型供应商/模型配置
+- [ ] 左侧导航「模型管理」中能看到模型供应商/模型配置
 - [ ] `docker ps` 中 6 个容器正常
 
 ## ⑦ 常见启动问题
@@ -269,7 +282,7 @@ curl -s -X POST http://localhost:8080/api/v1/auth/login \
 | 前端打开但接口全报错 | 后端没起来或退出 | 看后端终端报错；`lsof -iTCP:8080 -sTCP:LISTEN` 检查 |
 | 停后端后仍然端口占用 | `go run` 的子进程还在 | `lsof -ti:8080 \| xargs kill`（8082 同理） |
 | `pull access denied for minio/minio` | 镜像仓库不存在 | 用 `pgsty/minio:latest` |
-| 对话报「默认模型未配置」/ 模型错误 | 没填 API Key | 管理后台→模型配置里填 Key |
+| 对话报「默认模型未配置」/ 模型错误 | 没填 API Key，或没有创建 chat 模型配置 | 左侧导航「模型管理」：给供应商填 Key，新建 `deepseek-chat` 的 chat 模型并设为默认 |
 | 端口冲突 | 本机已占用 5432 等 | 修改 `docker-compose.yaml` 映射和 `configs/config.yaml` |
 | 报 `could not import ... (no required module provides package)` / `BrokenImport` | 当前 `go.mod` 没声明第三方依赖 | 在 `backend/` 或 `docs/examples/go/` 执行 `go mod tidy`；只缺一个包时 `go get <包路径>` |
 | IDE 报 `No packages found for open file ... (go list)` | `go list` 加载包失败（缺依赖、缺项目内部目录或 `go.mod` 未整理） | 先 `go mod tidy`；确认同目录源码完整；`cd 对应模块 && go build ./...` 定位真正错误 |

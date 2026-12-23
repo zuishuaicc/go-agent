@@ -100,7 +100,7 @@ export async function login(username: string, password: string) {
   const data = await request<{
     access_token: string
     refresh_token?: string
-    user: User
+    expires_in?: number
   }>(
     '/api/v1/auth/login',
     { method: 'POST', body: JSON.stringify({ username, password }) },
@@ -108,7 +108,9 @@ export async function login(username: string, password: string) {
   )
   accessToken = data.access_token
   if (data.refresh_token) localStorage.setItem(REFRESH_KEY, data.refresh_token)
-  return data
+  // 后端登录接口只返回 TokenPair，用户资料需要再查一次 /me。
+  const user = await request<User>('/api/v1/me')
+  return { ...data, user }
 }
 
 export async function bootstrapUser(): Promise<User | null> {

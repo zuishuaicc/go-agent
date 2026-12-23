@@ -1,6 +1,6 @@
 # 接口与 SSE 事件速查
 
-所有接口返回统一包络：
+`/api/v1/**` 下的 JSON 接口返回统一包络：
 
 ```json
 { "code": 0, "message": "ok", "data": {} }
@@ -9,7 +9,7 @@
 - `code = 0` 成功；非 0 为业务错误码（同时 HTTP 状态码通常为 400/401/403/404/429/500 等）；
 - 列表接口的 `data` 通常是 `{ "list": [...], "total": 42 }`，分页参数 `page`、`page_size`（默认见 `internal/pkg/pagination`）；
 - 受保护接口需带 `Authorization: Bearer <access_token>`；
-- 对话流接口 `POST /api/v1/chat/stream` 返回 SSE，不返回 JSON 包络；
+- 例外：`GET /healthz` 返回原始 `{"status":"ok"}`；`GET /metrics` 返回 Prometheus 文本；`POST /api/v1/chat/stream` 返回 SSE 流，均不使用 JSON 包络；
 - 网关根路径默认 `http://localhost:8080`，前端经 Vite 代理 `/api` → 8080。
 
 ## 公开接口
@@ -19,7 +19,7 @@
 | GET | `/healthz` | 健康检查 | — |
 | GET | `/metrics` | Prometheus 指标文本 | — |
 | POST | `/api/v1/auth/register` | 注册（首个用户自动成为 admin；密码 12~72 字节） | `username`, `email`, `password` |
-| POST | `/api/v1/auth/login` | 登录，返回 `access_token` / `refresh_token` / `expires_in` / `user_id` | `username`, `password` |
+| POST | `/api/v1/auth/login` | 登录，返回 `access_token` / `refresh_token` / `expires_in`（不含用户资料，需再查 `/me`） | `username`, `password` |
 | POST | `/api/v1/auth/refresh` | 用 refresh token 换新一对 token（一次性轮换，旧 refresh 失效） | `refresh_token` |
 
 ## 需登录接口（`/api/v1`）
@@ -68,9 +68,9 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/models/providers` | 模型供应商列表 |
-| POST | `/models/providers` | 新建供应商（`label`, `code`, `base_url`, `api_key` 等） |
-| PUT | `/models/providers/:id` | 更新供应商（填 API Key，服务端加密存储；返回只回显打码摘要） |
+| GET | `/models/providers` | 模型供应商列表（`api_key` 不返回，只回显 `api_key_masked` 打码摘要，空串表示未配置） |
+| POST | `/models/providers` | 新建供应商（`code`, `name`, `base_url`, `api_key`, `status` 等；`api_key` 明文入参，服务端加密存储） |
+| PUT | `/models/providers/:id` | 局部更新供应商（未传字段不修改；`api_key` 留空表示不修改，填写则重新加密存储） |
 | DELETE | `/models/providers/:id` | 删除供应商 |
 | GET | `/models` | 模型配置列表 |
 | POST | `/models` | 新建模型配置（供应商、上游 `model_name`、`alias`、类型 `chat/embedding/rerank`、上下文窗口、计价、默认/优先级等） |
@@ -104,17 +104,17 @@ data: <json>\n
 | `meta` | 会话元信息，新会话时携带新建的 session_id | `session_id`；多智能体时可能有 `expert` 等 |
 | `reasoning` | 推理模型的增量思考内容 | `content` |
 | `delta` | 回答正文增量 | `content` |
-| `plan` | Plan-and-Execute 计划步骤 | 计划数据（步骤列表） |
+| `plan` | Plan-and-Execute 计划步骤（协议预留；当前对话流不产生） | 计划数据（步骤列表） |
 | `tool_call` | 模型发起工具调用 | `id`, `name`, `args` |
 | `tool_result` | 工具执行结果 | `id`, `result`, `ms`, `status`（ok/error/timeout） |
 | `agent_event` | 多智能体事件 | `type`（delegate/progress/merge）, `expert`, `detail` |
 | `refs` | RAG 引用来源 | `items`（含 filename/page/content 等） |
 | `usage` | Token 用量与成本 | `prompt_tokens`, `completion_tokens`, `cost`, `model` |
-| `approval` | HITL 审批请求 | 审批相关数据 |
+| `approval` | HITL 审批请求（协议预留；当前对话流不产生，审批走工作流运行记录接口） | 审批相关数据 |
 | `done` | 正常结束 | `finish_reason` |
 | `error` | 失败结束 | `code`, `message` |
 
-事件顺序大致为：`meta` →（`reasoning` / `plan` / `tool_call` → `tool_result` / `agent_event` / `refs`）* → `delta`* → `usage` → `done`；出错时以 `error` 结束。
+当前默认对话流实际产生的顺序大致为：`meta` →（`reasoning` / `tool_call` → `tool_result` / `agent_event` / `refs`）* → `delta`* → `usage` → `done`；出错时以 `error` 结束。`plan`、`approval` 属于协议预留类型，当前默认链路不会发送。
 
 ## 其他端口
 

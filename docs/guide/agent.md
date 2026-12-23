@@ -61,13 +61,13 @@ type Event struct {
 | `meta` | 会话元信息 | `session_id`、多智能体时的 `expert` |
 | `reasoning` | 增量思考过程 | `content` |
 | `delta` | 增量回答文本 | `content` |
-| `plan` | 计划（Plan-and-Execute） | 计划步骤 |
+| `plan` | Plan-and-Execute 计划（协议预留；当前默认 ReAct 链路不产生） | 计划步骤 |
 | `tool_call` | 模型要调用工具 | `id`、`name`、`args` |
 | `tool_result` | 工具返回 | `id`、`result`、`ms`、`status` |
 | `agent_event` | 多智能体事件 | `type: delegate/progress/merge`、`expert`、`detail` |
 | `refs` | RAG 参考来源 | `items: [...]` |
 | `usage` | Token 用量与成本 | `prompt_tokens`、`completion_tokens`、`model` |
-| `approval` | HITL 审批请求 | — |
+| `approval` | HITL 审批请求（协议预留；当前对话流不产生，审批由工作流运行状态处理） | — |
 | `done` | 正常结束 | `finish_reason` |
 | `error` | 失败结束 | `code`、`message` |
 
@@ -132,6 +132,8 @@ data: {"finish_reason":"stop"}
 
 完整 `internal/api/handler_chat.go`：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/api/handler_chat.go
 
 两个容易忽略的点：
@@ -157,11 +159,13 @@ data: {"finish_reason":"stop"}
 
 <<< @/examples/reference/backend/internal/agent/host/host.go
 
-另外还有 `plan-and-execute` 规划器（`runtime/planner.go`）：让模型先输出 JSON 子任务计划，再逐步执行，失败最多 replan 一次。完整 `internal/agent/runtime/planner.go`：
+另外还有 `internal/agent/runtime/planner.go`：提供 `MakePlan` / `Replan` 两个规划辅助方法（让模型输出 JSON 子任务计划，失败时最多重规划一次），用于教学扩展和后续接入 Plan-and-Execute。**当前对话主链路默认只走 ReAct**（Agent 类型只有 `expert` / `host`），不会自动调用这两个方法，也不会发出 `plan` 事件。完整 `internal/agent/runtime/planner.go`：
 
 <<< @/examples/reference/backend/internal/agent/runtime/planner.go
 
 ## ⑧ 本章验收
+
+> 以下验收基于**完整后端** + 前端（`backend/` 已补全、容器与迁移已完成、已配置对话模型；若只跑独立示例，见本章末尾的 `ch09-agent`）。
 
 1. 启动后端、前端，登录后对话：「请用计算器算一下 (123+456)*7」；
 2. 页面上应看到：思考过程（若有）→ 工具调用卡片（calculator，参数）→ 工具结果 4053 → 最终回答；
@@ -175,7 +179,7 @@ data: {"finish_reason":"stop"}
 | SSE 很久没输出最后一次性返回 | 反向代理缓冲或没设 `X-Accel-Buffering`/Hertz WriteTimeout | 检查响应头与 `WithWriteTimeout(0)` |
 | 模型不调用工具 | 工具描述太差 / 未绑定工具 / 模型不支持 function calling | 改进 description，在 Agent 配置里绑定工具，换支持工具调用的模型 |
 | 报 `Agent 超过最大迭代次数` | 模型反复调工具不收敛 | 提高工具描述质量、检查工具是否返回错误、适当调大 `max_iterations` |
-| 对话报模型未配置 | 没配默认 chat 模型 | 去管理后台新增 chat 模型并设默认 |
+| 对话报模型未配置 | 没配默认 chat 模型 | 去左侧导航「模型管理」新增 chat 模型并设默认 |
 | 思考过程不显示 | 普通模型无 `reasoning_content`；或未使用推理模型 | 正常现象；用 deepseek-reasoner 等模型可看到 |
 
 ## 本章完整可运行代码

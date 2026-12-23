@@ -32,6 +32,8 @@
 
 完整 `internal/worker/worker.go`（消费组、并发消费协程、`XReadGroup`、`XAUTOCLAIM` 认领、ACK 与死信队列）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/minio/minio-go/v7`（`v7.3.0`）、`github.com/redis/go-redis/v9`（`v9.22.0`）。自己新建模块时，先执行 `go get github.com/minio/minio-go/v7@v7.3.0 github.com/redis/go-redis/v9@v9.22.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/worker/worker.go
 
 失败进入 `deadLetter` 时会把 `documents.status` 设为 `failed`、写入截断后的 `error` 信息，同时把 `{doc_id, error, original_id}` 放进 DLQ，随后 ACK 原消息（否则会一直 pending）。
@@ -55,6 +57,8 @@ Worker 的入口 `cmd/worker/main.go` 与 API 启动非常像：读配置 → �
 ## ⑤ 链路追踪（OpenTelemetry）
 
 完整 `internal/observability/otel.go`：
+
+> **依赖安装**：本文件导入了第三方包 `go.opentelemetry.io/otel`（`v1.46.0`）、`go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp`（`v1.46.0`）、`go.opentelemetry.io/otel/sdk`（`v1.46.0`）、`go.opentelemetry.io/otel/trace`（`v1.46.0`）。自己新建模块时，先执行 `go get go.opentelemetry.io/otel@v1.46.0 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0 go.opentelemetry.io/otel/sdk@v1.46.0 go.opentelemetry.io/otel/trace@v1.46.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/observability/otel.go
 
@@ -82,7 +86,7 @@ HTTP POST /api/v1/chat/stream          （server span，入口中间件创建）
 ```bash
 cd backend
 docker compose -f deployments/docker-compose.yaml --profile obs up -d
-# 或 make compose-up（同时启动 full 栈：ollama/searxng）
+# 或 make compose-up（同时启动 full + obs 栈：ollama/searxng + jaeger/prometheus/grafana）
 ```
 
 访问 `http://localhost:16686` 打开 Jaeger，Service 选 `nexus-agent`，点 Find Traces。
@@ -90,6 +94,8 @@ docker compose -f deployments/docker-compose.yaml --profile obs up -d
 ## ⑥ 指标（Prometheus）
 
 完整 `internal/observability/metrics.go` 定义了全部核心指标（全局单例，用 `promauto` 自动注册）：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/prometheus/client_golang`（`v1.24.1`）。自己新建模块时，先执行 `go get github.com/prometheus/client_golang@v1.24.1` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/observability/metrics.go
 
@@ -138,9 +144,13 @@ go tool pprof -http :8090 "http://localhost:6060/debug/pprof/heap"
 
 完整 `internal/observability/logger/logger.go`（全局 JSON 日志，`format=console` 时输出彩色可读格式）：
 
+> **依赖安装**：本文件导入了第三方包 `go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/observability/logger/logger.go
 
 完整 `internal/observability/log.go`（业务侧 `key, value` 字符串快捷入口；需要 typed field 时直接使用 `logger.L()`）：
+
+> **依赖安装**：本文件导入了第三方包 `go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/observability/log.go
 
@@ -162,7 +172,9 @@ BASE=http://localhost:8080 k6 run k6-login.js
 
 ## ⑩ 本章验收
 
-- [ ] 启动 obs profile 后，Jaeger 里能搜到 `nexus-agent` 的完整对话链路，包含 `llm.chat_stream` 和 `tool.invoke` span；
+> 以下验收基于**完整后端** + Worker + 观测栈（`backend/` 已补全、容器与迁移已完成、已配置对话模型；若只跑独立示例，见本章末尾的 `ch14-async-observability`）。
+
+- [ ] 启动 obs profile 后（`cd backend && docker compose -f deployments/docker-compose.yaml --profile obs up -d`），Jaeger 里能搜到 `nexus-agent` 的完整对话链路，包含 `llm.chat_stream` 和 `tool.invoke` span；
 - [ ] `/metrics` 中 `agent_iterations`、`llm_tokens_total` 随着对话增长；
 - [ ] 上传一个损坏或过大的文件（或停掉 Worker 后再上传），了解 `documents.status=failed` / 一直 pending 的含义；
 - [ ] 能在 Grafana 里手建一个延迟 P95 图表。
@@ -192,6 +204,8 @@ summary: processed=5 failed=1
 ```
 
 完整 `main.go`：
+
+> **依赖安装**：本文件导入了第三方包 `go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/go/ch14-async-observability/main.go
 

@@ -22,6 +22,7 @@ export default defineConfig({
         items: [
           { text: '学习路线与项目全景', link: '/guide/roadmap' },
           { text: '环境搭建与首次跑通', link: '/guide/env' },
+          { text: '渐进式开发与调试路线', link: '/guide/incremental' },
           { text: 'Go 零基础速成', link: '/guide/go-basics' },
         ],
       },
@@ -58,6 +59,7 @@ export default defineConfig({
         items: [
           { text: '术语表', link: '/appendix/glossary' },
           { text: '接口与 SSE 事件速查', link: '/appendix/api' },
+          { text: '完整后端源码（可直接复制）', link: '/appendix/source' },
           { text: '常见问题与排错', link: '/appendix/faq' },
         ],
       },

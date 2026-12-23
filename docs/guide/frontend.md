@@ -121,7 +121,7 @@ data: {"finish_reason":"stop"}
 |---|---|
 | `meta` | 新建助手消息气泡占位，记录 `session_id`（新会话首次发消息时创建） |
 | `reasoning` | 气泡内折叠区灰色思考文字逐步追加 |
-| `plan` | 计划卡片逐条勾选 |
+| `plan` | 预留事件：若后端发出则渲染执行计划卡片（当前后端默认不发送） |
 | `tool_call` | 决策链时间线追加「调用中」节点（工具名、参数） |
 | `tool_result` | 回填该节点结果、耗时、状态 |
 | `agent_event` | 多智能体委派动效（delegate/progress/merge + expert） |
@@ -130,7 +130,7 @@ data: {"finish_reason":"stop"}
 | `delta` | 正文打字机式追加 |
 | `done` | 终态：解禁输入框，重新拉取会话列表同步服务端事实 |
 | `error` | 显示错误条与重试入口，解禁输入框 |
-| `approval` | 审批提示（配合工作流） |
+| `approval` | 预留事件；当前对话页未处理，工作流审批在「运行记录」页完成 |
 
 流结束后从服务端重新拉会话列表，确保标题、消息数等与后端一致（**服务端是唯一事实源**）。刷新页面后，历史消息里持久化的 `metadata.agent_trace` 会被还原成 `TraceTimeline` 决策链时间线，所以刷新不会丢失思考过程。
 
@@ -140,11 +140,11 @@ data: {"finish_reason":"stop"}
 
 其他页面职责：
 
-- **Agents**：新建/编辑 Agent（系统提示词、模型、绑定工具、绑定知识库、记忆窗口/长期记忆开关、类型 host/plan-and-execute/react）；
+- **Agents**：新建/编辑 Agent（类型只有 `expert` 专项执行 / `host` 路由聚合；系统提示词、模型配置 ID、Temperature、最大迭代次数、绑定工具、绑定知识库、短期/长期记忆开关）；
 - **知识库**：创建（自动对应一个 Milvus 集合）、上传文档、查看处理状态与分块、检索测试台；
 - **工作流**：YAML 编辑（可先调校验接口）、运行、运行历史、待审批节点通过/驳回；
-- **记忆**：列出/归档/删除长期记忆，手动触发抽取；
-- **管理后台**：模型供应商与模型配置（API Key 只回显打码摘要）、MCP 与 A2A 集成中心。
+- **记忆**：列出/归档/删除长期记忆，填写会话 ID 手动触发抽取；
+- **模型管理**（左侧导航）：模型供应商与模型配置（API Key 只回显打码摘要）；**集成中心**（左侧导航）：MCP Server 与 A2A 远程 Agent。
 
 ## ⑥ 类型对齐与常见坑
 
@@ -158,6 +158,15 @@ data: {"finish_reason":"stop"}
 | 上传失败或后端收不到文件 | 手动设了 `Content-Type: application/json` | 用 `http.upload` 传 FormData |
 | 后端改了字段前端报 undefined | TS 类型/字段名未同步 | 对照 Go struct 的 json tag 修改 |
 | 前端请求 404 | Vite 代理未生效或后端没启动 | 检查 `vite.config.ts` proxy 与 `lsof -i:8080` |
+
+## ⑦ 本章验收
+
+> 以下验收基于**完整后端**（`backend/` 已补全、容器与迁移已完成、已配置对话模型）和前端开发服务器。
+
+1. 在 `frontend/` 执行 `pnpm run typecheck && pnpm run build` 通过；
+2. 打开 `http://localhost:5173` 登录后能进入对话页，发消息时文字逐字流式出现；
+3. 浏览器 DevTools 的 Application → Local Storage 中只有 `nx.refresh`，没有 access token；刷新页面后仍保持登录；
+4. 流式回答过程中点「停止」可以中断本次 SSE 连接。
 
 ## 本章完整可运行代码
 

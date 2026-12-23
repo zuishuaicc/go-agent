@@ -141,9 +141,9 @@ make run
 生产上线前检查清单：
 
 - [ ] `NX_ENV=prod`，两段密钥不同且 ≥32 字符，放入 Secret 管理而非代码仓库；
-- [ ] `NX_SEED_ADMIN_PASSWORD` 使用强密码并妥善保管，首次登录后尽快修改（或按需新增普通用户）；
+- [ ] 首次迁移时通过 `NX_SEED_ADMIN_PASSWORD` 设置强密码并妥善保管（当前版本没有自助修改密码接口，忘记后按[常见问题 Q5](/appendix/faq#q5-初始管理员账号密码是什么)重置）；
 - [ ] 修改默认 PostgreSQL 密码，不要把 5432/19530/9000/9001/6379 直接暴露公网；
-- [ ] 管理后台模型供应商的 API Key 已重新用新密钥录入（**更换 `secret_key` 后旧密文无法解密**）；
+- [ ] 左侧导航「模型管理」中模型供应商的 API Key 已重新用新密钥录入（**更换 `secret_key` 后旧密文无法解密**）；
 - [ ] 后端 `/metrics`、pprof `:6060` 只在内部网络可达，pprof 绝不能对外；
 - [ ] HTTPS 终止放在 Nginx/SLB；Nginx 反代 SSE 需关闭缓冲：`proxy_buffering off; proxy_read_timeout 300s;`；
 - [ ] 如果部署多个 API 实例，A2A 端口、Worker 独立部署（Worker 可水平扩展多个副本，消费组自动分摊）。
@@ -217,14 +217,18 @@ server {
 
 ## ④ 启动顺序与运行核对
 
+> 以下命令默认在**完整后端** `backend/` 与 `frontend/` 中执行（`backend/` 需包含全部源码与 `Makefile`）。首次使用先完成[环境搭建](/guide/env)。
+
 ```text
-1. 基础设施：docker compose --profile core up -d     （PG / Redis / MinIO / Milvus / etcd）
+1. 基础设施（在 backend/ 下）：
+   docker compose -f deployments/docker-compose.yaml --profile core up -d
+   （PG / Redis / MinIO / Milvus / etcd；也可用 make compose-core）
    需要观测栈：再加 --profile obs（Jaeger / Prometheus / Grafana）
-   需要本地模型/搜索：再加 --profile full（Ollama / SearXNG）
-2. 数据库迁移：make migrate                         （建表 + 初始化 admin）
-3. 后端 API：make run                               （:8080，同时 A2A :8082，pprof :6060）
-4. Worker：  make run-worker                        （文档 ETL，建议常驻）
-5. 前端：    pnpm run dev（开发）或部署 dist/（生产）
+   需要本地模型/搜索：再加 --profile full（Ollama / SearXNG；make compose-up 会同时启用 full + obs）
+2. 数据库迁移（在 backend/ 下）：make migrate            （建表 + 初始化 admin）
+3. 后端 API（在 backend/ 下）：make run                 （:8080，同时 A2A :8082，pprof :6060）
+4. Worker（在 backend/ 下）：make run-worker            （文档 ETL，建议常驻）
+5. 前端（在 frontend/ 下）：pnpm run dev（开发）或部署 dist/（生产）
 ```
 
 核对命令：
@@ -280,17 +284,17 @@ lsof -iTCP:8080 -sTCP:LISTEN                              # 查看端口占用
 | 现象 | 根因 | 解决 |
 |---|---|---|
 | 后端启动报错 `relation "model_configs" does not exist` | 没执行数据库迁移 | `cd backend && NX_SEED_ADMIN_PASSWORD='至少16位' make migrate` |
-| 启动日志「默认模型未配置」/ 对话报模型错误 | 数据库没有 chat 类型模型配置，或没填 API Key | 管理后台→模型管理：给供应商填 Key，新建 `deepseek-chat` 的 chat 模型并设默认 |
+| 启动日志「默认模型未配置」/ 对话报模型错误 | 数据库没有 chat 类型模型配置，或没填 API Key | 左侧导航「模型管理」：给供应商填 Key，新建 `deepseek-chat` 的 chat 模型并设默认 |
 | 建知识库报「未找到可用的向量化模型配置」 | 没有 embedding 模型 | 新建别名 `bge-m3` 的 embedding 模型（可用 Ollama 或 SiliconFlow 等，维度 1024 与 `milvus.dim` 一致） |
 | 文档一直 `pending` | Worker 没启动 | `make run-worker` |
 | 文档 `failed`，报 MinIO 相关 | Worker 构造时连 MinIO 失败或无对象 | 确认 MinIO 容器启动、`config.yaml` 中 endpoint/账号匹配；查看 `documents.error` |
 | 拉 minio 镜像 `pull access denied` | `minio/minio` 仓库不可用 | compose 改用 `pgsty/minio:latest` |
 | 端口已被占用 | 上次服务没退出或本机其他程序占用 | `lsof -ti:8080 \| xargs kill`；8082 同理；`make run` 会派生 `go run` 子进程，需终止监听进程 |
 | 前端接口报 502/连接失败 | 后端没起或未监听 8080 | 看后端终端；`curl localhost:8080/healthz` |
-| 登录一直说密码错误 | 注册/改密时密码不满足 12~72 字节；或旧版默认 `admin123` 被迁移轮换 | 用迁移设置的 `NX_SEED_ADMIN_PASSWORD`；必要时重建 admin 或重新迁移（注意数据） |
+| 登录一直说密码错误 | 注册时密码不满足 12~72 字节；或管理员密码不是迁移时设置的 `NX_SEED_ADMIN_PASSWORD`；或旧版默认 `admin123` 被迁移轮换 | 核对迁移时使用的密码；当前版本没有自助改密接口，忘记后按[常见问题 Q5](/appendix/faq#q5-初始管理员账号密码是什么)重置 |
 | 404 on refresh（生产 Nginx） | SPA 刷新请求落到后端 | Nginx `try_files $uri /index.html` |
 | SSE 回答一次性蹦出来 | 反向代理开了缓冲或 Hertz WriteTimeout 非 0 | `proxy_buffering off`；`server.WithWriteTimeout(0)` |
-| 改了 `NX_SECRET_KEY` 后 LLM 调用报解密错误 | 数据库中 API Key 用旧密钥加密 | 管理后台重新录入 API Key |
+| 改了 `NX_SECRET_KEY` 后 LLM 调用报解密错误 | 数据库中 API Key 用旧密钥加密 | 「模型管理」重新录入 API Key |
 | 生产启动被拒绝：「requires NX_JWT__SECRET...」 | 生产密钥校验不通过 | 设置两段不同的 ≥32 位密钥的环境变量 |
 | 前端偶发跳回登录页 | 并发刷新 token 冲突 | 确认使用 `refreshOnce()` 单飞与 `bootstrapPromise` |
 | 检索结果不准 / 召回失败 | embedding 模型或维度不一致；阈值过滤把 RRF 分杀光 | 确认模型维度 1024；未启用 rerank 时不要套 rerank 阈值（源码已处理） |
@@ -300,7 +304,17 @@ lsof -iTCP:8080 -sTCP:LISTEN                              # 查看端口占用
 
 更基础的环境问题（工具版本、首次启动、minio 镜像）见[环境搭建](/guide/env)和[常见问题](/appendix/faq)。
 
-## ⑦ 学完之后：下一步可以做什么
+## ⑦ 本章验收
+
+> 本章验收基于**完整后端** + 前端。`docs/examples/deploy/` 中的 `Dockerfile`、`Makefile`、`docker-compose.yaml` 是完整项目的构建与编排文件，不能脱离完整源码独立运行；如果 `backend/` 还缺文件，先按[完整后端源码（可直接复制）](/appendix/source) 补齐，并完成[环境搭建](/guide/env)的容器与迁移步骤。
+
+- [ ] **编译与测试**：`cd backend && go mod download && go build ./... && go vet ./... && make test` 全部通过；`cd frontend && pnpm install && pnpm run typecheck && pnpm run build` 通过并生成 `dist/`；
+- [ ] **生产配置校验**：使用默认密钥、少于 32 字符的密钥或两段相同的密钥时，`NX_ENV=prod` 启动会被拒绝并提示配置错误；换成两段不同的随机密钥后（基础设施与迁移已就绪时）服务能正常启动；
+- [ ] **构建产物**：`cd backend && make build` 生成 `bin/nexus-agent`、`bin/nexus-agent-worker`、`bin/nexus-agent-cli`；Docker 可用时 `docker build -f deployments/Dockerfile --build-arg TARGET=server -t nexus-agent-server:latest .` 成功；
+- [ ] **启动核对**：按 ④ 的顺序启动后，`curl -s http://localhost:8080/healthz` 返回 `{"status":"ok"}`，`curl -s http://localhost:8080/metrics | head` 有指标输出；启用 A2A 时 `curl -s http://localhost:8082/.well-known/agent.json` 返回名片；前端能登录并完成一次对话；
+- [ ] **排错能力**：能对照 ⑥ 的表格定位迁移缺失、模型未配置、Worker 未启动、端口占用、SSE 被缓冲、反向代理和密钥更换等常见问题。
+
+## ⑧ 学完之后：下一步可以做什么
 
 你已经有了一个完整的生产级 Agent 平台骨架，可以尝试以下演进方向作为练手：
 
@@ -318,6 +332,8 @@ lsof -iTCP:8080 -sTCP:LISTEN                              # 查看端口占用
 - `Dockerfile` → `backend/deployments/Dockerfile`
 - `Makefile` → `backend/Makefile`
 - `deployments/docker-compose.yaml` → `backend/deployments/docker-compose.yaml`
+
+> 这些是**完整后端**的构建与编排文件。如果 `backend/` 还不是完整源码（缺 `cmd/`、`internal/` 等），先按[完整后端源码（可直接复制）](/appendix/source) 补齐；`docs/examples/deploy/` 本身不是可独立构建的 Go 项目。
 
 在完整项目里执行（首次先装依赖；`Dockerfile` 内部也会 `COPY go.mod go.sum` 并 `go mod download`，因此 Docker 构建阶段需要能访问 Go 模块代理）：
 

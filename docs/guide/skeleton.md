@@ -78,6 +78,8 @@ go get \
 > 完整后端的全部直接依赖（含 Milvus/MinIO/Docker SDK/PDF 等）汇总在[环境搭建 → 安装 Go 模块依赖](/guide/env#安装-go-模块依赖)。依赖版本以仓库 `backend/go.mod` 为准；直接复制仓库现成 `go.mod` / `go.sum` 后，只需执行一次 `go mod download`，不需要逐条 `go get`。
 >
 > 注意：`go get` / `go mod tidy` 只能补第三方模块，不能替你在项目内创建 `internal/security`、`internal/service` 等目录。本章完整参考源码依赖整个后端目录树；如果只是照本章敲代码，请以 `ch04-skeleton` 为准，或复制完整的 `backend/` 后再编译。遇到 `no required module provides package ...` / `BrokenImport` 就是缺少上面某条依赖或缺少本地包。
+>
+> **不想翻源码找文件？** 完整后端的所有文件（`cmd/`、`internal/`、`configs/`、`migrations/`、`deployments/`、`go.mod`、`go.sum` 等）都已按目录收录在[完整后端源码（可直接复制）](/appendix/source)，直接在那页复制即可。
 
 ## ② 配置：YAML + 环境变量覆盖
 
@@ -87,16 +89,20 @@ go get \
 
 对应的配置加载代码 `internal/config/config.go` 全文（仓库路径 `backend/internal/config/config.go`；示例模块里放在 `docs/examples/go/internal/config/config.go`，同样与仓库源码逐字一致）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/spf13/viper`（`v1.21.0`）。自己新建模块时，先执行 `go get github.com/spf13/viper@v1.21.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/go/internal/config/config.go
 
 加载流程：定位 `configDir`（为空时尝试 `configs/` 和可执行文件旁的 `configs/`）→ 读取 `config.yaml` → 合并可选的 `config.<env>.yaml` → 用 `NX_` 环境变量覆盖（配置键里的 `.` 映射成 `__`）→ 解码到 `Config` → `validate` 做生产环境密钥校验。
 
-**为什么这么设计**：本地开发用 YAML 方便看；容器/生产通过环境变量注入密钥，不用改文件。例如：
+**为什么这么设计**：本地开发用 YAML 方便看；容器/生产通过环境变量注入密钥，不用改文件。例如在示例模块里覆盖端口：
 
 ```bash
-NX_HTTP__PORT=9090 make run
-NX_JWT__SECRET='一段至少32字符的随机密钥' NX_ENV=prod make run
+cd docs/examples/go
+NX_HTTP__PORT=9090 go run ./ch04-skeleton
 ```
+
+> `NX_HTTP__PORT=9090 make run` 这种写法只适用于**已经拥有完整 `backend/`** 的情况（完整后端才有 `Makefile` 和 `cmd/server`）；只学完本章时 `backend/` 里还没有 `Makefile`，请用上面的 `docs/examples/go` 示例验收。
 
 生产模式还会校验：`NX_ENV=prod` 时 JWT secret 与 secret_key 必须 ≥32 字符、不能是默认值且互不相同。
 
@@ -154,15 +160,19 @@ logger.L().Info("llm call",
 
 完整 `internal/observability/logger/logger.go`：
 
+> **依赖安装**：本文件导入了第三方包 `go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/observability/logger/logger.go
 
 完整 `internal/observability/log.go`：
+
+> **依赖安装**：本文件导入了第三方包 `go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/observability/log.go
 
 ## ④ 统一响应包络与错误码
 
-所有接口统一返回：
+`/api/v1/**` 下的 JSON 接口统一返回包络（例外：`/healthz` 返回原始 `{"status":"ok"}`，`/metrics` 返回 Prometheus 文本，`POST /api/v1/chat/stream` 返回 SSE 流）：
 
 ```json
 { "code": 0, "message": "ok", "data": { ... } }
@@ -188,6 +198,8 @@ logger.L().Info("llm call",
 
 完整 `internal/api/response.go`（`OK` 成功包络、`Fail` 把任意 error 识别为 `errcode.Error` 并按 HTTP 状态/业务码返回）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/api/response.go
 
 `response.go` 中使用的 `logError` 来自同包 `internal/api/logging.go`（日志快捷入口）：
@@ -201,6 +213,8 @@ logger.L().Info("llm call",
 为什么用 Hertz？它是字节开源的 Go HTTP 框架，性能好，风格类似 Gin，本项目用它同时支持普通 JSON 接口和 SSE 流式响应。
 
 最小可运行示例（可以先单独跑一遍）：
+
+> **依赖安装**：本示例导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6`；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 ```go
 package main
@@ -234,9 +248,13 @@ func main() {
 
 完整 `internal/api/router.go`（全量路由注册 + `Healthz` / `Metrics` handler）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`github.com/prometheus/client_golang`（`v1.24.1`）、`github.com/prometheus/common`（`v0.71.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 github.com/prometheus/client_golang@v1.24.1 github.com/prometheus/common@v0.71.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/api/router.go
 
 路由方法挂在 `Handler` 上，它持有全部业务服务；`userID` / `isAdmin` 等辅助函数也在这个文件。完整 `internal/api/handler.go`：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/api/handler.go
 
@@ -251,6 +269,8 @@ api.Register(root, api.New(svcs), jwtMgr)
 ```
 
 `Auth` 与 `AdminOnly` 不挂在根路由，而是按路由组挂载（见 `router.go`）。完整 `internal/api/middleware.go`：
+
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`go.opentelemetry.io/otel`（`v1.46.0`）、`go.opentelemetry.io/otel/trace`（`v1.46.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 go.opentelemetry.io/otel@v1.46.0 go.opentelemetry.io/otel/trace@v1.46.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/reference/backend/internal/api/middleware.go
 
@@ -278,20 +298,46 @@ api.Register(root, api.New(svcs), jwtMgr)
 
 完整 `backend/cmd/server/main.go`（本章涉及 ①~⑥，⑧~⑪ 的组件会在后续章节逐个实现）：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`github.com/minio/minio-go/v7`（`v7.3.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 github.com/minio/minio-go/v7@v7.3.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/cmd/server/main.go
 
 **优雅关停**：监听 `SIGINT`/`SIGTERM`，收到后调用 `h.Shutdown(ctx)` 让进行中的请求有机会完成（SSE 长连接由 handler 自己结束）。写代码时记住：`server.New` 只装配不监听，`go h.Spin()` 才真正绑定端口。
 
 ## ⑦ 本章验收
 
-复制并使用仓库完整代码时，执行：
+**先验收本章独立示例（学完本章即可运行，不需要完整后端）：**
+
+```bash
+cd docs/examples/go
+go mod download
+go run ./ch04-skeleton
+```
+
+另开一个终端：
+
+```bash
+curl -s http://127.0.0.1:8080/healthz
+# {"code":0,"message":"ok","data":{"env":"dev","status":"ok"}}
+
+curl -s http://127.0.0.1:8080/api/v1/boom
+# {"code":90001,"message":"internal server error"}
+```
+
+> 本章嵌入的 `backend/cmd/server/main.go` 是**最终完整版总装入口**，会初始化 PostgreSQL、Redis、Milvus、MinIO、service、RAG、工作流等后续章节才出现的包。只学完本章时直接执行 `cd backend && make run` 会编译失败或缺少 `Makefile`，这不是你的问题，也不要在这里提前启动完整后端。
+
+**如果你已经按[完整后端源码（可直接复制）](/appendix/source) 复制了全部后端文件，并完成了[环境搭建](/guide/env) 的基础设施与迁移步骤**，才可以用完整后端验收：
 
 ```bash
 cd backend
+make compose-core   # 首次需要：启动 PG / Redis / MinIO / Milvus
+NX_SEED_ADMIN_PASSWORD='你的至少16位密码' make migrate   # 首次需要：建表 + 管理员，密码换成自己的
 make run
 # 另一个终端
 curl -s http://localhost:8080/healthz   # {"status":"ok"}
 ```
+
+完整后端至少需要先执行 `make compose-core` 和 `make migrate`，因为它的 `main.go` 启动时会连接数据库等基础设施。
 
 ## ⑧ 自己动手的建议顺序
 
@@ -347,6 +393,8 @@ NX_HTTP__PORT=9090 go run ./ch04-skeleton
 ```
 
 ### `ch04-skeleton/main.go`
+
+> **依赖安装**：本文件导入了第三方包 `github.com/cloudwego/hertz`（`v0.10.6`）、`go.uber.org/zap`（`v1.28.0`）。自己新建模块时，先执行 `go get github.com/cloudwego/hertz@v0.10.6 go.uber.org/zap@v1.28.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/go/ch04-skeleton/main.go
 

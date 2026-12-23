@@ -37,11 +37,11 @@ MCP 也跑在 HTTP 上（Streamable HTTP 传输），请求/响应都是 JSON-RP
 
 ## ② 接入 MCP 工具的完整流程
 
-管理后台「集成中心 → MCP」添加一个 Server 后，点击「同步工具」。完整 `internal/service/mcpsvc.go`：
+在左侧导航「集成中心」的「MCP Server」区块添加一个 Server 后，点击「同步工具」。完整 `internal/service/mcpsvc.go`：
 
 <<< @/examples/reference/backend/internal/service/mcpsvc.go
 
-`SyncTools` 的流程：建连握手 → `tools/list` 发现工具 → 全量替换该 server 的工具记录（`code = "mcp:<serverID>:<远端工具名>"`，`type = mcp`）→ 注册执行闭包（每次执行重新查库取最新 URL/headers）→ 回写 `connected` 状态与 `tools_cache`。
+`SyncTools` 的流程：建连握手 → `tools/list` 发现工具 → 全量替换该 server 的工具记录（`code = "mcp_<serverID>_<远端工具名>"`，例如 server ID 为 1、远端工具名为 `tool` 时是 `mcp_1_tool`；`type = mcp`）→ 注册执行闭包（每次执行重新查库取最新 URL/headers）→ 回写 `connected` 状态与 `tools_cache`。
 
 **好看的地方**：MCP 工具同步后跟内置工具完全一样躺在 `tools` 表里。Agent 只要绑定了该工具的 `code`，ReAct 循环调用它时走的还是同一个 `tool.Executor`，不需要任何特判。这就是「协议适配层」的威力：接入新生态不改 Agent 核心。
 
@@ -136,6 +136,8 @@ A2A 业务服务完整 `internal/service/a2asvc.go`（注册验活、健康检�
 
 ## ⑤ 动手验收
 
+> 以下验收基于**完整后端**（`backend/` 已补全、容器与迁移已完成、已配置对话模型，且 `configs/config.yaml` 中 `a2a.enabled: true`；若只跑独立示例，见本章末尾的 `ch13-mcp-a2a`）。
+
 **验证本平台 A2A 端点**：
 
 ```bash
@@ -153,9 +155,9 @@ curl -s -X POST http://localhost:8082/a2a \
 **接入一个 MCP Server**（示例：官方 filesystem server 或任意 Streamable HTTP MCP 服务）：
 
 1. 先在终端确认 MCP Server 的 HTTP 地址可访问（很多本地 MCP Server 是 stdio 模式，需要配合 `mcp-proxy`/supergateway 这类工具转成 HTTP；本项目只支持 **Streamable HTTP**，不直接拉 stdio 子进程）；
-2. 管理后台 → 集成中心 → 新增 MCP 服务（名称、URL、可选的 headers JSON）；
+2. 左侧导航「集成中心」→「MCP Server」区块 → 新增 MCP Server（名称、传输方式选 `streamable_http`、URL、可选的 headers JSON；目前只实现了 Streamable HTTP，其他传输方式不会生效）；
 3. 点「同步工具」，能看到工具列表；
-4. 在 Agent 编辑页勾选这些 `mcp:*` 工具，对话验证模型能调用它。
+4. 在 Agent 编辑页勾选这些 `mcp_*` 工具（例如 `mcp_1_tool`），对话验证模型能调用它。
 
 ## ⑥ 常见坑
 

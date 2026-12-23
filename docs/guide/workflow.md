@@ -1,6 +1,6 @@
 # 工作流引擎：YAML 编排与审批
 
-有些任务不是"一次对话"能搞定的，而是固定流程：检索资料 → 写周报 → 人工审批 → 发送。工作流引擎让用户用 YAML 描述流程，由引擎自动执行、支持条件分支/并行/子流程，遇到需要人确认的节点就暂停，审批后从断点恢复。对应源码：`internal/workflow/`、`internal/service/workflowsvc.go`。
+有些任务不是"一次对话"能搞定的，而是固定流程：检索资料 → 写周报 → 人工审批 → 保存归档。工作流引擎让用户用 YAML 描述流程，由引擎自动执行、支持条件分支/并行/子流程，遇到需要人确认的节点就暂停，审批后从断点恢复。对应源码：`internal/workflow/`、`internal/service/workflowsvc.go`。
 
 ## ① DSL：用 YAML 描述流程
 
@@ -8,9 +8,9 @@
 
 ```yaml
 name: 周报生成
-desc: 检索团队资料生成周报并人工审批
+desc: 检索团队资料生成周报，人工审批后保存归档
 input: [topic, author]
-out: send
+out: archive
 nodes:
   - key: search
     type: kb
@@ -20,20 +20,22 @@ nodes:
   - key: write
     type: llm
     prompt: |
-      根据资料撰写周报。资料：{{search.result}}
+      根据资料撰写周报。资料：{{search}}
       作者：{{author}}
     model: deepseek-chat
 
   - key: audit
     type: human
-    prompt: "请审批周报：{{write.result}}"
+    prompt: "请审批周报：{{write}}"
 
-  - key: send
+  - key: archive
     type: tool
-    tool_code: http_client
+    tool_code: file_ops
     args:
-      url: "https://example.com/webhook"
-edges: [search, write, audit, send]
+      operation: save
+      path: "weekly-report.md"
+      content: "{{write}}"
+edges: [search, write, audit, archive]
 ```
 
 顶层字段：
@@ -73,15 +75,19 @@ edges: [search, write, audit, send]
 
 前端 API `POST /api/v1/workflows/validate` 可在保存前调用校验，把错误直接提示给用户。完整 `internal/workflow/dsl.go`（DSL 结构、`ParseDSL`、`Validate`、`Next` 与 `checkCycle`）：
 
+> **依赖安装**：本文件导入了第三方包 `gopkg.in/yaml.v3`（`v3.0.1`）。自己新建模块时，先执行 `go get gopkg.in/yaml.v3@v3.0.1` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/workflow/dsl.go
 
 ## ③ 执行引擎：状态机主循环
 
 `internal/workflow/engine.go` 核心思想：**state 是一个 map**，存放入参和每个节点的输出，后续节点用 <code v-pre>{{节点key}}</code> 引用。完整源码：
 
+> **依赖安装**：本文件导入了第三方包 `github.com/expr-lang/expr`（`v1.17.8`）。自己新建模块时，先执行 `go get github.com/expr-lang/expr@v1.17.8` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/workflow/engine.go
 
-模板渲染 <code v-pre>RenderTemplate("你好 {{user}}", state)</code> 就是把 <code v-pre>{{key}}</code> 替换成 state 里的值；LLM 调用的结果格式约定为可访问 `.result`（<code v-pre>{{search.result}}</code>）。
+模板渲染 <code v-pre>RenderTemplate("你好 {{user}}", state)</code> 就是把 <code v-pre>{{key}}</code> 替换成 state 里的值；key 是节点 `key` 或 `input` 声明的入参名（如 <code v-pre>{{search}}</code>、<code v-pre>{{topic}}</code>），非字符串值会按 YAML 序列化。**不支持** <code v-pre>{{node.result}}</code> 这种属性访问写法。
 
 并行节点：并行执行各分支，收集结果放入 state；子流程通过 service 注入的 `SubRunner` 递归执行，避免包循环依赖。
 
@@ -124,6 +130,8 @@ POST /api/v1/workflows/runs/:id/approve   {approved: true/false}
 
 运行与审批编排的完整实现 `internal/service/workflowsvc.go`（运行创建、state 快照、审批校验、恢复/取消、子流程回调）：
 
+> **依赖安装**：本文件导入了第三方包 `gorm.io/datatypes`（`v1.2.7`）、`gorm.io/gorm`（`v1.30.0`）。自己新建模块时，先执行 `go get gorm.io/datatypes@v1.2.7 gorm.io/gorm@v1.30.0` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
+
 <<< @/examples/reference/backend/internal/service/workflowsvc.go
 
 ## ⑤ 依赖注入：不重复造轮子
@@ -145,9 +153,11 @@ svcs.Workflow.SetEngine(workflow.New(workflow.Deps{
 
 ## ⑥ 本章验收
 
-1. 前端进入「工作流」新建一个线性流程（或直接用上面的示例改一下 `kb_id`），点校验应通过；
+> 以下验收基于**完整后端** + 前端（`backend/` 已补全、容器与迁移已完成、已配置对话模型；若只跑独立示例，见本章末尾的 `ch12-workflow`）。
+
+1. 前端进入「工作流」新建一个线性流程（或直接用上面的示例：把 `kb_id` 改成你的知识库 ID、`model` 改成已配置的 chat 模型别名），点校验应通过；
 2. 运行后如果包含 `human` 节点，状态显示等待审批；
-3. 在运行记录里点「通过」，流程继续执行并变成 succeeded；点「驳回」变成 canceled；
+3. 在运行记录里点「通过」，流程继续执行并变成 succeeded，`file_ops` 节点会把周报保存到后端启动目录下的 `data/files/weekly-report.md`；点「驳回」变成 canceled；
 4. 故意写一个带环的 DSL（`edges: [{from: a, to: b}, {from: b, to: a}]`），校验应报 cycle 错误。
 
 ## ⑦ 常见坑
@@ -155,8 +165,8 @@ svcs.Workflow.SetEngine(workflow.New(workflow.Deps{
 | 问题 | 原因 | 解决 |
 |---|---|---|
 | 校验报 unknown node | edges 里 key 写错 | 核对节点 key |
-| <code v-pre>{{search.result}}</code> 取不到值 | 节点输出的字段名不是 result | 先看运行详情里该节点的 output 结构 |
-| LLM 节点报模型不存在 | 模型别名写错 | 用管理后台里存在的 chat 模型别名 |
+| <code v-pre>{{search}}</code> 取不到值 | 节点 key / 入参名写错，或用了不支持的 <code v-pre>{{search.result}}</code> 写法 | 确认模板里的名字与节点 key 或 `input` 入参名一致；先看运行详情里该节点的 output |
+| LLM 节点报模型不存在 | 模型别名写错 | 用左侧导航「模型管理」里存在的 chat 模型别名 |
 | 审批后没有继续 | run 不是 waiting 状态 / 非创建者审批 | 检查 run 状态和用户权限 |
 | `condition` 表达式报错 | expr 语法/变量名错误 | 用简单表达式先测试，如 `approved == true` |
 
@@ -192,6 +202,8 @@ workflow finished: daily-report
 <<< @/examples/go/ch12-workflow/workflow.yaml
 
 ### `main.go`
+
+> **依赖安装**：本文件导入了第三方包 `github.com/expr-lang/expr`（`v1.17.8`）、`gopkg.in/yaml.v3`（`v3.0.1`）。自己新建模块时，先执行 `go get github.com/expr-lang/expr@v1.17.8 gopkg.in/yaml.v3@v3.0.1` 安装依赖；使用仓库或 `docs/examples/go` 示例模块时依赖已写入 `go.mod`，执行 `go mod download` 即可。
 
 <<< @/examples/go/ch12-workflow/main.go
 

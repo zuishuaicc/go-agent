@@ -76,12 +76,13 @@
 | 场景 | 命令 |
 |---|---|
 | 启动核心依赖 | `cd backend && make compose-core` |
-| 启动观测栈 | `docker compose -f deployments/docker-compose.yaml --profile obs up -d` |
-| 启动完整依赖（含 Ollama/SearXNG） | `cd backend && make compose-up` |
+| 启动观测栈 | `cd backend && docker compose -f deployments/docker-compose.yaml --profile obs up -d` |
+| 启动完整依赖（full + obs：Ollama/SearXNG + Jaeger/Prometheus/Grafana） | `cd backend && make compose-up` |
+| 仅加本地模型/搜索（Ollama + SearXNG） | `cd backend && docker compose -f deployments/docker-compose.yaml --profile full up -d` |
 | 迁移 + 管理员 | `cd backend && NX_SEED_ADMIN_PASSWORD='...' make migrate` |
 | 启动后端 | `cd backend && make run` |
 | 启动 Worker | `cd backend && make run-worker` |
-| 终端聊天 | `cd backend && make run-cli`（需 `-user -pass` 参数，见 `cmd/cli/main.go`） |
+| 终端聊天 | `cd backend && go run ./cmd/cli -user admin -pass '你的密码'`（`make run-cli` 不传参数会报「需要 -user 与 -pass」） |
 | 测试 | `cd backend && make test` |
 | 启动前端 | `cd frontend && pnpm run dev` |
 | 前端检查 | `cd frontend && pnpm run typecheck` |

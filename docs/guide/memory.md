@@ -56,16 +56,18 @@ Agent 配置表里有三个相关开关：`memory_enabled`（是否用短期历�
 
 | 接口 | 作用 |
 |---|---|
-| `GET /api/v1/memories` | 列出当前用户的记忆（按状态/Agent 过滤） |
+| `GET /api/v1/memories` | 列出当前用户的记忆（分页，不按状态过滤） |
 | `POST /api/v1/memories/extract` | 手动触发一次记忆抽取 |
 | `POST /api/v1/memories/:id/archive` | 归档某条记忆（status 变为 archived，不再召回） |
 | `DELETE /api/v1/memories/:id` | 删除记忆（同时删向量） |
 
 ## ⑤ 本章验收
 
+> 以下验收基于**完整后端** + 前端（`backend/` 已补全、容器与迁移已完成、已配置对话模型和 `bge-m3` embedding 模型；若只跑独立示例，见本章末尾的 `ch11-memory`）。
+
 1. 在 Agents 里创建一个开启长期记忆的 Agent（或直接给现有 Agent 打开 `memory_long_enabled`）；
 2. 和它说一句「记住：我喜欢用 Go 写后端」；
-3. 继续聊几句触发抽取（默认每 6 条消息一次），或到「记忆」页面点手动抽取，应看到生成的事实；
+3. 继续聊几句触发抽取（默认每 6 条消息一次），或到「记忆」页面点「手动抽取」并填写该会话的 `session_id`，应看到生成的事实；
 4. 新建一个会话继续问「我平时喜欢什么语言？」，开启长期记忆后应能召回。
 
 ## ⑥ 常见坑

@@ -2,7 +2,7 @@
 
 本目录存放学习文档各章的完整示例，文档中通过 VitePress 代码片段引用展示全文。
 
-- `go/`：统一 Go 模块的可运行示例（各章 `ch03`~`ch14`）；
+- `go/`：统一 Go 模块的可运行示例（各章 `ch03`~`ch14`），每个 `chXX` 都是独立完整、可打断点调试的 `package main`；按功能拆分的写/调顺序见[渐进式开发与调试路线](/guide/incremental)；
 - `ch02-env/`、`frontend/`、`deploy/`：环境编排、最小前端与部署配置示例；
 - `reference/`：文档中以 `<<<` 引用的仓库真实源码副本（仅将模块路径统一为 `github.com/zuishuaicc/go-agent`），方便离线阅读与核对。
 
@@ -74,9 +74,10 @@ pnpm run dev
 
 ## 部署配置示例
 
-`docs/examples/deploy` 收录了项目使用的 Dockerfile、Makefile 与 compose 文件。要按示例实际构建：
+`docs/examples/deploy` 收录了项目使用的 Dockerfile、Makefile 与 compose 文件（它们与 `backend/` 中的同名文件一致）。这些文件需要放进完整的 `backend/` 源码目录里才能构建，不能单独在 `docs/examples/deploy` 下执行：
 
 ```bash
+# 前置：已按 /appendix/source 补齐完整 backend/（包含 cmd/、internal/、go.mod 等）
 cd backend
 go mod download
 make build
@@ -85,7 +86,9 @@ docker build -f deployments/Dockerfile --build-arg TARGET=server -t nexus-agent-
 
 ## `reference/` 与文档站依赖
 
-- `reference/` 是供文档 `<<< @/examples/reference/...` 展示的源码副本，便于离线阅读；它们不是独立 Go 模块，不能直接在 `reference/` 目录里 `go run` 或 `go mod tidy`。要运行请使用上面的 `docs/examples/go` 或完整 `backend/`。
+- `reference/backend/` 是完整后端的源码副本（包含全部 `cmd/`、`internal/`、`configs/`、`migrations/`、`deployments/`、`Makefile`、`go.mod`、`go.sum`，模块路径统一为 `github.com/zuishuaicc/go-agent`），可以直接 `cd docs/examples/reference/backend && go mod download && go build ./...`。
+- 文档附录[完整后端源码（可直接复制）](/appendix/source) 把 `reference/backend/` 的全部文件按目录逐页展开，不想翻源码目录时直接从该页复制即可。
+- `reference/frontend/` 下的前端源码片段只是阅读副本，不是独立 pnpm 项目；运行前端请使用上面的 `docs/examples/frontend` 或完整 `frontend/`。
 - 文档站自身依赖使用 pnpm 安装：
 
 ```bash
