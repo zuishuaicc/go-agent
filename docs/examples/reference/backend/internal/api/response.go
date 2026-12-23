@@ -6,6 +6,7 @@ package api
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -44,30 +45,7 @@ func Fail(c *app.RequestContext, err error) {
 	}
 	if be.Cause() != nil {
 		// 内部原因只进日志，不暴露给客户端（安全基线）
-		logError("request failed", "code", itoa(be.Code), "msg", be.Message, "cause", be.Cause().Error())
+		logError("request failed", "code", strconv.Itoa(be.Code), "msg", be.Message, "cause", be.Cause().Error())
 	}
 	c.JSON(be.HTTPStatus, envelope{Code: be.Code, Message: be.Message})
-}
-
-// itoa 避免在日志处 strconv 满天飞。
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	b := [20]byte{}
-	pos := len(b)
-	neg := i < 0
-	if neg {
-		i = -i
-	}
-	for i > 0 {
-		pos--
-		b[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	if neg {
-		pos--
-		b[pos] = '-'
-	}
-	return string(b[pos:])
 }

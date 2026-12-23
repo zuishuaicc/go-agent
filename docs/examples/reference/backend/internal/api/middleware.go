@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,8 +68,8 @@ func AccessLog() app.HandlerFunc {
 		logInfo("access",
 			"method", string(c.Method()),
 			"path", string(c.Path()),
-			"status", itoa(c.Response.StatusCode()),
-			"ms", itoa(int(time.Since(start).Milliseconds())),
+			"status", strconv.Itoa(c.Response.StatusCode()),
+			"ms", strconv.Itoa(int(time.Since(start).Milliseconds())),
 		)
 	}
 }
@@ -106,7 +107,7 @@ func Tracing() app.HandlerFunc {
 			return // 已被 SSE 流接管，由它在流结束后 End
 		}
 		if code := c.Response.StatusCode(); code >= 500 {
-			span.SetStatus(codes.Error, "http "+itoa(code))
+			span.SetStatus(codes.Error, "http "+strconv.Itoa(code))
 		}
 		span.End()
 	}

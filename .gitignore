@@ -1,2 +1,5 @@
 .DS_Store
 .vitepress
+backend/tmp/
+backend/air.log
+

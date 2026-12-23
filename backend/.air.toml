@@ -1,0 +1,35 @@
+# Air 热重载配置：仅用于本地开发。
+# 启动：在 backend 目录下执行 `air`
+
+root = "."
+tmp_dir = "tmp"
+
+[build]
+# 必须指定入口包 ./cmd/server；默认 go build 会编译当前根目录（没有 Go 文件）
+cmd = "go build -o ./tmp/main ./cmd/server"
+entrypoint = ["./tmp/main"]
+
+# 监听 Go 源码和配置；改 yaml 也会触发重启
+include_ext = ["go", "yaml", "yml"]
+exclude_dir = [".git", "bin", "tmp", "vendor", "testdata"]
+exclude_regex = ["_test\\.go"]
+exclude_unchanged = true
+
+# 合并短时间内的连续保存，避免编译多次
+delay = 300
+
+# 重启前先发 SIGTERM，让服务走一遍优雅退出流程
+send_interrupt = true
+kill_delay = 1500
+
+log = "air.log"
+
+[log]
+time = true
+
+[misc]
+clean_on_exit = true
+
+[screen]
+clear_on_rebuild = true
+keep_scroll = true
