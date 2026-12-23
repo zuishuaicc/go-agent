@@ -2,4 +2,5 @@
 .vitepress
 backend/tmp/
 backend/air.log
+backend/bin/
 

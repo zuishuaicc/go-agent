@@ -95,6 +95,7 @@ var (
 	// 9xxxx 系统
 	ErrInternal     = &Error{http.StatusInternalServerError, 90001, "系统内部错误", nil}
 	ErrNotImplement = &Error{http.StatusNotImplemented, 90002, "功能未实现", nil}
+	ErrUnavailable  = &Error{http.StatusServiceUnavailable, 90003, "服务暂不可用", nil}
 )
 
 // From 将任意错误规范化为 *Error（已包装则透传）。

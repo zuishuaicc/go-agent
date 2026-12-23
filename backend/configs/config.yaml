@@ -12,7 +12,7 @@ log:
   format: json      # json/console
 
 pg:
-  dsn: postgres://nexus:nexus123@localhost:5432/nexus_agent?sslmode=disable&search_path=public
+  dsn: postgres://nexus:nexus123456@localhost:5432/nexus_agent?sslmode=disable&search_path=public
   max_open_conns: 50
   max_idle_conns: 10
   conn_max_lifetime: 30m
