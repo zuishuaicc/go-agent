@@ -93,9 +93,11 @@ var (
 	ErrA2ATaskFail  = &Error{http.StatusBadGateway, 80003, "A2A 任务执行失败", nil}
 	ErrA2ACardFetch = &Error{http.StatusBadGateway, 80004, "Agent Card 获取失败", nil}
 	// 9xxxx 系统
-	ErrInternal     = &Error{http.StatusInternalServerError, 90001, "系统内部错误", nil}
-	ErrNotImplement = &Error{http.StatusNotImplemented, 90002, "功能未实现", nil}
-	ErrUnavailable  = &Error{http.StatusServiceUnavailable, 90003, "服务暂不可用", nil}
+	ErrInternal         = &Error{http.StatusInternalServerError, 90001, "系统内部错误", nil}
+	ErrNotImplement     = &Error{http.StatusNotImplemented, 90002, "功能未实现", nil}
+	ErrUnavailable      = &Error{http.StatusServiceUnavailable, 90003, "服务暂不可用", nil}
+	ErrRouteNotFound    = &Error{http.StatusNotFound, 90004, "路由不存在", nil}
+	ErrMethodNotAllowed = &Error{http.StatusMethodNotAllowed, 90005, "请求方法不允许", nil}
 )
 
 // From 将任意错误规范化为 *Error（已包装则透传）。

@@ -49,3 +49,17 @@ func Readyz(ready ReadinessChecker) app.HandlerFunc {
 		OK(c, map[string]string{"status": "ready"})
 	}
 }
+
+// NotFound 统一 404 响应。
+func NotFound() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		Fail(c, errcode.ErrRouteNotFound)
+	}
+}
+
+// MethodNotAllowed 统一 405 响应。
+func MethodNotAllowed() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		Fail(c, errcode.ErrMethodNotAllowed)
+	}
+}

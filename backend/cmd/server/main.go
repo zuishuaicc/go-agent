@@ -58,10 +58,14 @@ func run() error {
 		server.WithWriteTimeout(0), // 为后续 SSE 长连接预留
 		server.WithIdleTimeout(120*time.Second),
 		server.WithExitWaitTime(cfg.HTTP.ShutdownTimeout),
+		server.WithHandleMethodNotAllowed(true), // 路径存在但方法不匹配时返回统一 405
 	)
 
-	// 全局中间件放在路由匹配之前：404 与跨域预检请求同样受 CORS/Recovery/AccessLog 保护。
-	h.Use(api.CORS(), api.Recovery(), api.AccessLog())
+	// 中间件顺序：RequestID 最外层让所有响应都带 trace_id；
+	// AccessLog 包住 Recovery，请求 panic 被恢复后仍能记录 500 访问日志。
+	h.Use(api.RequestID(), api.AccessLog(), api.Recovery(), api.CORS())
+	h.NoRoute(api.NotFound())
+	h.NoMethod(api.MethodNotAllowed())
 	api.Register(h.Group("/"), cfg.Env, sqlDB)
 
 	observability.LogInfo("go-agent server started", "port", cfg.HTTP.Port, "env", cfg.Env)

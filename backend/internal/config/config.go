@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,6 +205,27 @@ func Load(configDir string) (*Config, error) {
 }
 
 func validate(cfg *Config) error {
+	if strings.TrimSpace(cfg.PG.DSN) == "" {
+		return fmt.Errorf("pg.dsn is required")
+	}
+	if cfg.PG.MaxOpenConns < 0 {
+		return fmt.Errorf("pg.max_open_conns must be >= 0")
+	}
+	if cfg.PG.MaxIdleConns < 0 {
+		return fmt.Errorf("pg.max_idle_conns must be >= 0")
+	}
+	if cfg.PG.ConnMaxLifetime < 0 {
+		return fmt.Errorf("pg.conn_max_lifetime must be >= 0")
+	}
+
+	port, err := strconv.Atoi(cfg.HTTP.Port)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("http.port must be an integer between 1 and 65535, got %q", cfg.HTTP.Port)
+	}
+	if cfg.HTTP.ShutdownTimeout <= 0 {
+		return fmt.Errorf("http.shutdown_timeout must be greater than 0")
+	}
+
 	if cfg.Env != "prod" && cfg.Env != "production" {
 		return nil
 	}
