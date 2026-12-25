@@ -72,7 +72,7 @@ lsof -ti:8080 | xargs kill
 lsof -ti:8082 | xargs kill
 ```
 
-常见端口映射：PG 5432、Redis 6380、MinIO 9000/9001、Milvus 19530、后端 8080、A2A 8082、前端 5173、Grafana 3004、Jaeger 16686、Prometheus 9090。冲突时修改 compose 端口映射和 `backend/configs/config.yaml` 对应地址（Redis 特别注意：宿主机映射是 6380，配置里写 `127.0.0.1:6380`）。
+常见端口映射：PG 5432、Redis 6379、MinIO 9000/9001、Milvus 19530、后端 8080、A2A 8082、前端 5173、Grafana 3004、Jaeger 16686、Prometheus 9090。冲突时修改 compose 端口映射和 `backend/configs/config.yaml` 对应地址（Redis 特别注意：宿主机映射是 6379，配置里写 `127.0.0.1:6379`）。
 
 ## 二、模型与对话
 

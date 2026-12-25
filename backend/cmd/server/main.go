@@ -18,6 +18,9 @@ import (
 	"github.com/zuishuaicc/go-agent/internal/infra"
 	"github.com/zuishuaicc/go-agent/internal/observability"
 	"github.com/zuishuaicc/go-agent/internal/observability/logger"
+	"github.com/zuishuaicc/go-agent/internal/repo"
+	"github.com/zuishuaicc/go-agent/internal/security"
+	"github.com/zuishuaicc/go-agent/internal/service"
 )
 
 func main() {
@@ -52,6 +55,11 @@ func run() error {
 		}
 	}()
 
+	// 数据层与认证依赖装配。
+	repos := repo.New(db)
+	jwtManager := security.NewJWTManager(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL)
+	authSvc := service.NewAuthService(repos.User, jwtManager)
+
 	h := server.New(
 		server.WithHostPorts(":"+cfg.HTTP.Port),
 		server.WithReadTimeout(30*time.Second),
@@ -66,7 +74,12 @@ func run() error {
 	h.Use(api.RequestID(), api.AccessLog(), api.Recovery(), api.CORS())
 	h.NoRoute(api.NotFound())
 	h.NoMethod(api.MethodNotAllowed())
-	api.Register(h.Group("/"), cfg.Env, sqlDB)
+	api.RegisterRoutes(h.Group("/"), api.Dependencies{
+		Env:   cfg.Env,
+		Ready: sqlDB,
+		Auth:  authSvc,
+		JWT:   jwtManager,
+	})
 
 	observability.LogInfo("go-agent server started", "port", cfg.HTTP.Port, "env", cfg.Env)
 

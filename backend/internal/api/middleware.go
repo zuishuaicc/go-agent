@@ -15,6 +15,7 @@ import (
 
 	"github.com/zuishuaicc/go-agent/internal/observability"
 	"github.com/zuishuaicc/go-agent/internal/pkg/errcode"
+	"github.com/zuishuaicc/go-agent/internal/security"
 )
 
 const (
@@ -120,5 +121,30 @@ func AccessLog() app.HandlerFunc {
 			"status", strconv.Itoa(c.Response.StatusCode()),
 			"ms", strconv.Itoa(int(time.Since(start).Milliseconds())),
 		)
+	}
+}
+
+// Auth JWT 认证：校验 Bearer Token 并把用户声明注入请求上下文。
+func Auth(jwt *security.JWTManager) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		const prefix = "Bearer "
+		raw := string(c.GetHeader("Authorization"))
+		token := ""
+		if strings.HasPrefix(raw, prefix) {
+			token = strings.TrimSpace(strings.TrimPrefix(raw, prefix))
+		}
+		if token == "" {
+			Fail(c, errcode.ErrUnauthorized)
+			c.Abort()
+			return
+		}
+		claims, err := jwt.Parse(token, false)
+		if err != nil {
+			Fail(c, errcode.ErrTokenInvalid)
+			c.Abort()
+			return
+		}
+		c.Set(claimsKey, claims)
+		c.Next(ctx)
 	}
 }

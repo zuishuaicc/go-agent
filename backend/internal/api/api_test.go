@@ -1,19 +1,26 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/cloudwego/hertz/pkg/route"
+	"gorm.io/gorm"
 
+	"github.com/zuishuaicc/go-agent/internal/model"
 	"github.com/zuishuaicc/go-agent/internal/observability"
+	"github.com/zuishuaicc/go-agent/internal/repo"
+	"github.com/zuishuaicc/go-agent/internal/security"
+	"github.com/zuishuaicc/go-agent/internal/service"
 )
 
 type testReadiness struct {
@@ -29,6 +36,62 @@ type testEnvelope struct {
 	TraceID string          `json:"trace_id"`
 }
 
+// memoryUserStore 内存用户仓储，避免 API 测试依赖真实 PostgreSQL。
+type memoryUserStore struct {
+	users  map[int64]*model.User
+	nextID int64
+}
+
+func newMemoryUserStore() *memoryUserStore {
+	return &memoryUserStore{users: map[int64]*model.User{}}
+}
+
+func (s *memoryUserStore) GetByID(_ context.Context, id int64) (*model.User, error) {
+	u, ok := s.users[id]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (s *memoryUserStore) GetByUsername(_ context.Context, username string) (*model.User, error) {
+	for _, u := range s.users {
+		if u.Username == username {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (s *memoryUserStore) ExistsBy(_ context.Context, username, email string) (bool, error) {
+	for _, u := range s.users {
+		if u.Username == username || u.Email == email {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *memoryUserStore) CreateFirstOrUser(_ context.Context, u *model.User) error {
+	for _, existing := range s.users {
+		if existing.Username == u.Username || existing.Email == u.Email {
+			return repo.ErrUserAlreadyExists
+		}
+	}
+	s.nextID++
+	u.ID = s.nextID
+	if len(s.users) == 0 {
+		u.Role = "admin"
+	} else {
+		u.Role = "user"
+	}
+	cp := *u
+	s.users[u.ID] = &cp
+	return nil
+}
+
 func newTestEngine(t *testing.T, env string, ready ReadinessChecker) *route.Engine {
 	t.Helper()
 	opts := hertzconfig.NewOptions([]hertzconfig.Option{
@@ -41,12 +104,29 @@ func newTestEngine(t *testing.T, env string, ready ReadinessChecker) *route.Engi
 	e.Use(RequestID(), AccessLog(), Recovery(), CORS())
 	e.NoRoute(NotFound())
 	e.NoMethod(MethodNotAllowed())
-	Register(e.Group("/"), env, ready)
+
+	jwtManager := security.NewJWTManager("test-secret", 15*time.Minute, 7*24*time.Hour)
+	authSvc := service.NewAuthService(newMemoryUserStore(), jwtManager)
+	RegisterRoutes(e.Group("/"), Dependencies{
+		Env:   env,
+		Ready: ready,
+		Auth:  authSvc,
+		JWT:   jwtManager,
+	})
 	return e
 }
 
 func perform(e *route.Engine, method, path string, headers ...ut.Header) *ut.ResponseRecorder {
 	return ut.PerformRequest(e, method, path, nil, headers...)
+}
+
+func performJSON(e *route.Engine, method, path, body string, headers ...ut.Header) *ut.ResponseRecorder {
+	b := []byte(body)
+	hs := append([]ut.Header{{Key: "Content-Type", Value: "application/json"}}, headers...)
+	return ut.PerformRequest(e, method, path, &ut.Body{
+		Body: bytes.NewReader(b),
+		Len:  len(b),
+	}, hs...)
 }
 
 func decodeEnvelope(t *testing.T, rec *ut.ResponseRecorder) testEnvelope {
@@ -294,5 +374,123 @@ func TestCORSPreflight(t *testing.T) {
 	}
 	if got := rec.Header().Get(requestIDHeader); got == "" {
 		t.Fatal("preflight response missing trace id")
+	}
+}
+
+type testUserData struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Role     string `json:"role"`
+}
+
+type testTokenData struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int64  `json:"expires_in"`
+}
+
+func TestAuthRegisterLoginMe(t *testing.T) {
+	e := newTestEngine(t, "test", testReadiness{})
+
+	// 注册：首个用户自动成为 admin，响应不包含密码哈希。
+	rec := performJSON(e, http.MethodPost, "/api/v1/auth/register",
+		`{"username":"alice","email":"alice@example.com","password":"long-enough-password"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "password") {
+		t.Fatalf("register response leaked password: %s", rec.Body.String())
+	}
+	env := decodeEnvelope(t, rec)
+	assertTrace(t, rec, env)
+	var alice testUserData
+	if err := json.Unmarshal(env.Data, &alice); err != nil {
+		t.Fatalf("decode register data: %v", err)
+	}
+	if alice.ID == 0 || alice.Username != "alice" || alice.Role != "admin" {
+		t.Fatalf("unexpected register data: %+v", alice)
+	}
+
+	// 第二个用户为普通 user。
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/register",
+		`{"username":"bob","email":"bob@example.com","password":"another-long-password"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register second status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	env = decodeEnvelope(t, rec)
+	var bob testUserData
+	if err := json.Unmarshal(env.Data, &bob); err != nil {
+		t.Fatalf("decode register second data: %v", err)
+	}
+	if bob.Role != "user" {
+		t.Fatalf("second user role=%q, want user", bob.Role)
+	}
+
+	// 重复注册 / 参数不合法。
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/register",
+		`{"username":"alice","email":"alice2@example.com","password":"long-enough-password"}`)
+	if rec.Code != http.StatusConflict || decodeEnvelope(t, rec).Code != 20204 {
+		t.Fatalf("duplicate register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/register",
+		`{"username":"carol","email":"carol@example.com","password":"short"}`)
+	if rec.Code != http.StatusBadRequest || decodeEnvelope(t, rec).Code != 10001 {
+		t.Fatalf("weak password register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/register", `{bad json`)
+	if rec.Code != http.StatusBadRequest || decodeEnvelope(t, rec).Code != 10001 {
+		t.Fatalf("malformed JSON status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 登录失败与成功。
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/login",
+		`{"username":"alice","password":"wrong-password-xx"}`)
+	if rec.Code != http.StatusUnauthorized || decodeEnvelope(t, rec).Code != 20202 {
+		t.Fatalf("wrong password status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performJSON(e, http.MethodPost, "/api/v1/auth/login",
+		`{"username":"alice","password":"long-enough-password"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env = decodeEnvelope(t, rec)
+	assertTrace(t, rec, env)
+	var tokens testTokenData
+	if err := json.Unmarshal(env.Data, &tokens); err != nil {
+		t.Fatalf("decode login data: %v", err)
+	}
+	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.ExpiresIn != 900 {
+		t.Fatalf("unexpected token pair: %+v", tokens)
+	}
+
+	// /me：缺 token、无效 token、用 refresh token 冒充 access token、正常访问。
+	rec = perform(e, http.MethodGet, "/api/v1/me")
+	if rec.Code != http.StatusUnauthorized || decodeEnvelope(t, rec).Code != 20101 {
+		t.Fatalf("missing token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = perform(e, http.MethodGet, "/api/v1/me",
+		ut.Header{Key: "Authorization", Value: "Bearer not-a-jwt"})
+	if rec.Code != http.StatusUnauthorized || decodeEnvelope(t, rec).Code != 20103 {
+		t.Fatalf("invalid token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = perform(e, http.MethodGet, "/api/v1/me",
+		ut.Header{Key: "Authorization", Value: "Bearer " + tokens.RefreshToken})
+	if rec.Code != http.StatusUnauthorized || decodeEnvelope(t, rec).Code != 20103 {
+		t.Fatalf("refresh token as access status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = perform(e, http.MethodGet, "/api/v1/me",
+		ut.Header{Key: "Authorization", Value: "Bearer " + tokens.AccessToken})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("me status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env = decodeEnvelope(t, rec)
+	assertTrace(t, rec, env)
+	var me testUserData
+	if err := json.Unmarshal(env.Data, &me); err != nil {
+		t.Fatalf("decode me data: %v", err)
+	}
+	if me.ID != alice.ID || me.Username != "alice" || me.Email != "alice@example.com" || me.Role != "admin" {
+		t.Fatalf("unexpected me data: %+v", me)
 	}
 }

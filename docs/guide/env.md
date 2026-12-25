@@ -152,7 +152,7 @@ docker compose -f deployments/docker-compose.yaml --profile core up -d
 | 容器 | 端口 | 作用 | 默认账号 |
 |---|---|---|---|
 | postgres | 5432 | 项目独立容器（不依赖本机 PostgreSQL）：用户、会话、消息、知识库元数据 | `nexus / nexus123`，数据库 `nexus_agent` |
-| redis | 6380 | 缓存、Token 白名单、异步任务队列 | 无密码 |
+| redis | 6379 | 缓存、Token 白名单、异步任务队列 | 无密码 |
 | minio | 9000 / 9001 | 对象存储（文档原件） | `minioadmin / minioadmin` |
 | etcd | —（仅内网） | Milvus 的元数据存储依赖 | — |
 | milvus | 19530 | 向量数据库（存文档向量、记忆向量） | — |

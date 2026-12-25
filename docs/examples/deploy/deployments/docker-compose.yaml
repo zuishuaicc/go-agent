@@ -27,7 +27,7 @@ services:
   redis:
     image: redis:7-alpine
     profiles: [core, full, obs]
-    ports: ["6380:6379"]
+    ports: ["6379:6379"]
     volumes: [redisdata:/data]
 
   minio:

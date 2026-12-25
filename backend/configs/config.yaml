@@ -18,7 +18,7 @@ pg:
   conn_max_lifetime: 30m
 
 redis:
-  addr: 127.0.0.1:6380  # 与 docker-compose 的 6380:6379 映射一致
+  addr: 127.0.0.1:6379  # 与 docker-compose 的 6379:6379 映射一致
   password: ""
   db: 0
 
